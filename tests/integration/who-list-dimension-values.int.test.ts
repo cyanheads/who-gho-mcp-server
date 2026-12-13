@@ -94,6 +94,18 @@ toolContractSuite(whoListDimensionValues, {
           hasMore: true,
           nextOffset: 2,
         });
+        expect(JSON.stringify(result.content)).toContain('raise the limit');
+      },
+    },
+    {
+      name: 'combines clamping and continuation without suggesting a larger limit',
+      input: { dimension: 'COUNTRY', limit: 1001, offset: 5 },
+      assert: (result) => {
+        expect(lastQuery().get('$top')).toBe('1000');
+        const notice =
+          'Requested limit 1001; applied limit 1000. Showing 2 of 194 values (offset 5). Request offset 7 for the next page or narrow the results with parent_code.';
+        expect(result.structuredContent).toMatchObject({ nextOffset: 7, notice });
+        expect(JSON.stringify(result.content)).toContain(notice);
       },
     },
     {

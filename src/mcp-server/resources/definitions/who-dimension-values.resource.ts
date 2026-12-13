@@ -8,7 +8,7 @@
 import { type Context, resource, z } from '@cyanheads/mcp-ts-core';
 import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { getGhoService } from '@/services/gho/gho-service.js';
-import { applyReadLimit, readLimitSchema } from '@/utils/read-limit.js';
+import { applyReadLimit, MAX_PAGE_SIZE, readLimitSchema } from '@/utils/read-limit.js';
 import { wellFormed } from '@/utils/well-formed.js';
 
 /** Page size applied when the URI carries no explicit limit. Matches the tool's default. */
@@ -19,8 +19,8 @@ const dimensionCodeParam = z
   .describe('Dimension type code, e.g. "COUNTRY", "REGION", "SEX", "WORLDBANKINCOMEGROUP".');
 
 /** URI template variables arrive as strings, so numeric ones are coerced. */
-const limitParam = readLimitSchema(500, true).describe(
-  'Number of values to return for this page, 1–500.',
+const limitParam = readLimitSchema(MAX_PAGE_SIZE, true).describe(
+  `Number of values to return for this page, 1–${MAX_PAGE_SIZE}.`,
 );
 
 const offsetParam = z.coerce
@@ -62,7 +62,7 @@ const outputSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Present when values were withheld, the parent filter matched nothing, or the offset ran past the end.',
+      'Present when the requested limit was clamped, values were withheld, the parent filter matched nothing, or the offset ran past the end.',
     ),
 });
 
@@ -76,7 +76,7 @@ async function readPage(
 ): Promise<z.infer<typeof outputSchema>> {
   const { limit, notice: clampNotice } = applyReadLimit(
     params.limit,
-    500,
+    MAX_PAGE_SIZE,
     'who_dimension_values',
     ctx,
   );
@@ -143,7 +143,7 @@ export const whoDimensionValuesPageResource = resource(
   'who://dimension/{dimensionCode}/values{?limit,offset}',
   {
     name: 'who-dimension-values-page',
-    description: `${sharedDescription} Both limit and offset must be present in the URI.`,
+    description: `${sharedDescription} Up to ${MAX_PAGE_SIZE} values per page. Both limit and offset must be present in the URI.`,
     mimeType: 'application/json',
     params: z.object({
       dimensionCode: dimensionCodeParam,
@@ -159,7 +159,7 @@ export const whoDimensionValuesByParentResource = resource(
   'who://dimension/{dimensionCode}/values{?limit,offset,parentCode}',
   {
     name: 'who-dimension-values-by-parent',
-    description: `${sharedDescription} Narrowed to one parent code; limit, offset, and parentCode must all be present in the URI. A filter that matches nothing returns an empty page for a valid dimension; an unknown dimension returns not-found.`,
+    description: `${sharedDescription} Up to ${MAX_PAGE_SIZE} values per page. Narrowed to one parent code; limit, offset, and parentCode must all be present in the URI. A filter that matches nothing returns an empty page for a valid dimension; an unknown dimension returns not-found.`,
     mimeType: 'application/json',
     params: z.object({
       dimensionCode: dimensionCodeParam,

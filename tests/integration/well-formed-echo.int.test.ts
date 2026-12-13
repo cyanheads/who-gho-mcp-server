@@ -186,6 +186,40 @@ describe('who_list_dimension_values echoes the parent filter', () => {
 });
 
 describe('who_query_indicator_data echoes the applied filters', () => {
+  it('reports failed label discovery and preserves valid mixed rows with a repaired notice', async () => {
+    respond = (request) =>
+      request.url.includes('/DimensionValues?')
+        ? new Response(null, { status: 503 })
+        : odata([DATA_ROW]);
+    const label = `Kenya${LONE_SURROGATE}`;
+    const result = await runToolContract(whoQueryIndicatorData, {
+      indicator_code: 'WHOSIS_000001',
+      country_codes: ['JPN', label],
+    });
+    expectWellFormedFrame(result, 'country lookup failure');
+    expect(result.structuredContent).toMatchObject({
+      rows: [{ spatialDim: 'JPN' }],
+      appliedFilters: { spatialFilter: 'country_codes: JPN' },
+      notice: expect.stringContaining(`Kenya${REPLACEMENT}`),
+    });
+    expect(JSON.stringify(result.content)).toContain(`Kenya${REPLACEMENT}`);
+    expect(JSON.stringify(result.content)).toContain('unavailable');
+    const failed = await runToolContract(whoQueryIndicatorData, {
+      indicator_code: 'WHOSIS_000001',
+      country_codes: [label],
+    });
+    expectWellFormedFrame(failed, 'country lookup unavailable');
+    expect(failed.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'country_lookup_unavailable',
+          recovery: { hint: expect.stringContaining('COUNTRY') },
+        },
+      },
+    });
+    expect(JSON.stringify(failed.content)).toContain('who_list_dimension_values');
+  });
+
   it('repairs an unpaired surrogate in the spatial filter echo', async () => {
     respond = () => odata([DATA_ROW], 1);
 

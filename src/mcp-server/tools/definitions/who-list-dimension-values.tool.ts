@@ -7,7 +7,12 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getGhoService } from '@/services/gho/gho-service.js';
-import { applyReadLimit, readLimitSchema } from '@/utils/read-limit.js';
+import {
+  applyReadLimit,
+  MAX_PAGE_SIZE,
+  pageGuidance,
+  readLimitSchema,
+} from '@/utils/read-limit.js';
 import { wellFormed } from '@/utils/well-formed.js';
 
 export const whoListDimensionValues = tool('who_list_dimension_values', {
@@ -29,9 +34,9 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       .describe(
         'Restrict results to values under one parent, e.g. dimension="COUNTRY" with parent_code="EUR" for the countries in the WHO European Region. Only hierarchical dimensions carry a parent; a filter that matches nothing returns an empty page for a valid dimension, not an error.',
       ),
-    limit: readLimitSchema(500)
+    limit: readLimitSchema(MAX_PAGE_SIZE)
       .default(100)
-      .describe('Number of values to return per page. Default 100, max 500.'),
+      .describe(`Number of values to return per page. Default 100, max ${MAX_PAGE_SIZE}.`),
     offset: z
       .number()
       .int()
@@ -95,7 +100,7 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       .string()
       .optional()
       .describe(
-        'Present when values were withheld, the parent_code filter matched nothing, or the requested offset ran past the end. Explains what to do next.',
+        'Present when the requested limit was clamped, values were withheld, the parent_code filter matched nothing, or the requested offset ran past the end. Explains what to do next.',
       ),
   },
 
@@ -123,7 +128,7 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
   async handler(input, ctx) {
     const { limit, notice: clampNotice } = applyReadLimit(
       input.limit,
-      500,
+      MAX_PAGE_SIZE,
       'who_list_dimension_values',
       ctx,
     );
@@ -202,7 +207,7 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       );
     } else if (hasMore) {
       notices.push(
-        `Showing ${values.length} of ${total} values (offset ${input.offset}). Request offset ${nextOffset} for the next page, raise the limit (max 500), or narrow the results with parent_code.`,
+        `Showing ${values.length} of ${total} values (offset ${input.offset}). ${pageGuidance(nextOffset, limit, 'narrow the results with parent_code')}`,
       );
     }
 

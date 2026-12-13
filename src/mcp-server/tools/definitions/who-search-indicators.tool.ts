@@ -7,7 +7,12 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getGhoService } from '@/services/gho/gho-service.js';
-import { applyReadLimit, readLimitSchema } from '@/utils/read-limit.js';
+import {
+  applyReadLimit,
+  MAX_PAGE_SIZE,
+  pageGuidance,
+  readLimitSchema,
+} from '@/utils/read-limit.js';
 import { wellFormed } from '@/utils/well-formed.js';
 
 export const whoSearchIndicators = tool('who_search_indicators', {
@@ -24,9 +29,9 @@ export const whoSearchIndicators = tool('who_search_indicators', {
         'Provide at least one search word or an exact indicator code.',
       )
       .describe('Words to match independently in indicator names, or an exact indicator code.'),
-    limit: readLimitSchema(100)
+    limit: readLimitSchema(MAX_PAGE_SIZE)
       .default(20)
-      .describe('Maximum number of indicators to return. Default 20, max 100.'),
+      .describe(`Maximum number of indicators to return. Default 20, max ${MAX_PAGE_SIZE}.`),
     offset: z
       .number()
       .int()
@@ -86,7 +91,7 @@ export const whoSearchIndicators = tool('who_search_indicators', {
       .string()
       .optional()
       .describe(
-        'Present when matches were withheld or the requested offset ran past the end of the result set. Explains how to reach the remaining matches.',
+        'Present when the requested limit was clamped, matches were withheld or the requested offset ran past the end of the result set. Explains how to reach the remaining matches.',
       ),
   },
 
@@ -108,7 +113,7 @@ export const whoSearchIndicators = tool('who_search_indicators', {
   async handler(input, ctx) {
     const { limit, notice: clampNotice } = applyReadLimit(
       input.limit,
-      100,
+      MAX_PAGE_SIZE,
       'who_search_indicators',
       ctx,
     );
@@ -154,7 +159,7 @@ export const whoSearchIndicators = tool('who_search_indicators', {
       );
     } else if (hasMore) {
       notices.push(
-        `Showing ${indicators.length} of ${total} matches (offset ${input.offset}). Request offset ${nextOffset} for the next page, raise the limit (max 100), or refine the query for more targeted results.`,
+        `Showing ${indicators.length} of ${total} matches (offset ${input.offset}). ${pageGuidance(nextOffset, limit, 'refine the query for more targeted results')}`,
       );
     }
     if (notices.length) ctx.enrich.notice(notices.join(' '));

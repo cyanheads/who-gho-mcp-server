@@ -32,11 +32,11 @@ it('preserves the default list page and metadata all_not_found recovery', async 
 
 it('clamps a list page and renders its requested and applied limits', async () => {
   listIndicators.mockResolvedValue({ indicators: [], total: 0 });
-  const result = await runToolContract(whoListIndicators, { limit: 501 });
+  const result = await runToolContract(whoListIndicators, { limit: 1001 });
   expect(result.isError).toBeFalsy();
-  expect(listIndicators).toHaveBeenCalledWith({ limit: 500, offset: 0 }, expect.anything());
-  expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining('501') });
-  expect(JSON.stringify(result.content)).toContain('500');
+  expect(listIndicators).toHaveBeenCalledWith({ limit: 1000, offset: 0 }, expect.anything());
+  expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining('1001') });
+  expect(JSON.stringify(result.content)).toContain('1000');
 });
 
 it('processes only ten metadata positions and preserves duplicate continuation', async () => {
@@ -60,16 +60,18 @@ it('composes search clamping with middle, final and exhausted page notices', asy
   const indicators = [{ indicatorCode: 'X', indicatorName: 'X' }];
   for (const offset of [1, 2, 3]) {
     listIndicators.mockResolvedValue({ indicators: offset < 3 ? indicators : [], total: 3 });
-    const result = await runToolContract(whoSearchIndicators, { query: 'X', limit: 101, offset });
+    const result = await runToolContract(whoSearchIndicators, { query: 'X', limit: 1001, offset });
     expect(result.isError).toBeFalsy();
     expect(listIndicators).toHaveBeenLastCalledWith(
-      { query: 'X', limit: 100, offset },
+      { query: 'X', limit: 1000, offset },
       expect.anything(),
     );
     expect(result.structuredContent).toMatchObject({
       hasMore: offset === 1,
-      notice: expect.stringContaining('Requested limit 101; applied limit 100.'),
+      notice: expect.stringContaining('Requested limit 1001; applied limit 1000.'),
     });
+    expect(JSON.stringify(result.content)).toContain('Requested limit 1001; applied limit 1000.');
+    expect(JSON.stringify(result.content)).not.toContain('raise the limit');
     if (offset === 1) expect(JSON.stringify(result.content)).toContain('offset 2');
     if (offset === 3) expect(JSON.stringify(result.content)).toContain('last reachable offset');
   }
@@ -78,15 +80,15 @@ it('composes search clamping with middle, final and exhausted page notices', asy
 it('composes list clamping with middle, final and exhausted page notices', async () => {
   const indicators = [{ indicatorCode: 'X', indicatorName: 'X' }];
   const notices = {
-    1: 'Requested limit 501; applied limit 500. Showing 1 of 3 indicators (offset 1). Request offset 2 for the next page, raise the limit (max 500), or use who_search_indicators to narrow by keyword.',
-    2: 'Requested limit 501; applied limit 500.',
-    3: 'Requested limit 501; applied limit 500. Offset 3 is at or beyond the 3 indicators in the catalog; the last reachable offset is 2.',
+    1: 'Requested limit 1001; applied limit 1000. Showing 1 of 3 indicators (offset 1). Request offset 2 for the next page or use who_search_indicators to narrow by keyword.',
+    2: 'Requested limit 1001; applied limit 1000.',
+    3: 'Requested limit 1001; applied limit 1000. Offset 3 is at or beyond the 3 indicators in the catalog; the last reachable offset is 2.',
   } as const;
   for (const offset of [1, 2, 3] as const) {
     listIndicators.mockResolvedValue({ indicators: offset < 3 ? indicators : [], total: 3 });
-    const result = await runToolContract(whoListIndicators, { limit: 501, offset });
+    const result = await runToolContract(whoListIndicators, { limit: 1001, offset });
     expect(result.isError).toBeFalsy();
-    expect(listIndicators).toHaveBeenLastCalledWith({ limit: 500, offset }, expect.anything());
+    expect(listIndicators).toHaveBeenLastCalledWith({ limit: 1000, offset }, expect.anything());
     expect(result.structuredContent).toMatchObject({
       offset,
       hasMore: offset === 1,
@@ -101,15 +103,15 @@ it('composes dimension clamping with an empty parent filter on both surfaces', a
   const result = await runToolContract(whoListDimensionValues, {
     dimension: 'COUNTRY',
     parent_code: 'NO',
-    limit: 501,
+    limit: 1001,
   });
   expect(result.isError).toBeFalsy();
   expect(listDimensionValues).toHaveBeenCalledWith(
-    { dimensionCode: 'COUNTRY', parentCode: 'NO', limit: 500, offset: 0 },
+    { dimensionCode: 'COUNTRY', parentCode: 'NO', limit: 1000, offset: 0 },
     expect.anything(),
   );
   expect(result.structuredContent).toMatchObject({
-    notice: expect.stringContaining('applied limit 500.'),
+    notice: expect.stringContaining('applied limit 1000.'),
   });
   expect(JSON.stringify(result.content)).toContain('filter matched nothing');
 });
@@ -137,6 +139,10 @@ it('composes query clamping with ignored filter and pagination notices', async (
   const text = JSON.stringify(result.content);
   expect(text).toContain('Ignored country');
   expect(text).toContain('next page');
+  expect.soft(result.structuredContent).toMatchObject({
+    notice: expect.not.stringContaining('raise the limit'),
+  });
+  expect(text).not.toContain('raise the limit');
 });
 
 it('clamps resource pages and composes their exhausted-page notice', async () => {
@@ -146,25 +152,27 @@ it('clamps resource pages and composes their exhausted-page notice', async () =>
     whoDimensionValuesByParentResource.params!.parse({
       dimensionCode: 'COUNTRY',
       parentCode: 'EUR',
-      limit: '501',
+      limit: '1001',
       offset: '2',
     }),
     ctx,
   );
   expect(listDimensionValues).toHaveBeenCalledWith(
-    { dimensionCode: 'COUNTRY', parentCode: 'EUR', limit: 500, offset: 2 },
+    { dimensionCode: 'COUNTRY', parentCode: 'EUR', limit: 1000, offset: 2 },
     ctx,
   );
   expect(result).toMatchObject({
     hasMore: false,
-    notice: expect.stringContaining('Requested limit 501; applied limit 500.'),
+    notice: expect.stringContaining('Requested limit 1001; applied limit 1000.'),
   });
   expect(result.notice).toContain('last reachable offset');
 });
 
 it('does not return continuation at ten and rejects more than 1000 before any lookup', async () => {
   getIndicatorMetadata.mockResolvedValue({
-    indicators: [{ indicatorCode: 'X', indicatorName: 'X', dimensions: [] }],
+    indicators: [
+      { indicatorCode: 'X', indicatorName: 'X', dimensions: [], availability: 'available' },
+    ],
     notFound: [],
   });
   const result = await runToolContract(whoGetIndicatorMetadata, {

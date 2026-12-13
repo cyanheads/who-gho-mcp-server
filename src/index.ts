@@ -22,6 +22,7 @@ import { initGhoService } from './services/gho/gho-service.js';
 await createApp({
   name: 'who-gho-mcp-server',
   title: 'who-gho-mcp-server',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   // No handler calls ctx.requestInput, so no deployment needs a session. MCP_SESSION_MODE overrides.
   sessionMode: 'stateless',
   tools: [
@@ -41,7 +42,7 @@ await createApp({
   prompts: [],
   skills: 'skills',
   instructions:
-    'WHO Global Health Observatory MCP server. Use who_search_indicators or who_list_indicators to obtain indicator codes, who_get_indicator_metadata for available dimension types, and who_query_indicator_data for observations. Resolve dimension value codes through who_list_dimensions → who_list_dimension_values. Metadata does not identify dimension positions; inspect returned type/value pairs before positional filtering. The public upstream API needs no key.',
+    'WHO Global Health Observatory MCP server. Use who_search_indicators or who_list_indicators to obtain indicator codes, who_get_indicator_metadata for observation availability and dimension types, and who_query_indicator_data for observations. Resolve dimension value codes through who_list_dimensions → who_list_dimension_values. Metadata does not identify dimension positions; inspect returned type/value pairs before positional filtering. The public upstream API needs no key.',
   setup(core) {
     initGhoService(core.config, core.storage);
   },

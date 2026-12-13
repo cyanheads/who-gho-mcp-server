@@ -76,6 +76,18 @@ toolContractSuite(whoSearchIndicators, {
           hasMore: true,
           nextOffset: 2,
         });
+        expect(JSON.stringify(result.content)).toContain('raise the limit');
+      },
+    },
+    {
+      name: 'accepts a full page and advances by actual matches without suggesting a larger limit',
+      input: { query: 'life', limit: 1000, offset: 5 },
+      assert: (result) => {
+        expect(lastQuery().get('$top')).toBe('1000');
+        const notice =
+          'Showing 2 of 25 matches (offset 5). Request offset 7 for the next page or refine the query for more targeted results.';
+        expect(result.structuredContent).toMatchObject({ nextOffset: 7, notice });
+        expect(JSON.stringify(result.content)).toContain(notice);
       },
     },
     {

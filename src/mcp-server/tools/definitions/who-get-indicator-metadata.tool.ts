@@ -8,13 +8,14 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { getGhoService } from '@/services/gho/gho-service.js';
+import { availabilitySchema } from '@/services/gho/types.js';
 import { applyReadLimit } from '@/utils/read-limit.js';
 import { wellFormed } from '@/utils/well-formed.js';
 
 export const whoGetIndicatorMetadata = tool('who_get_indicator_metadata', {
   title: 'Get WHO GHO Indicator Metadata',
   description:
-    'Fetch metadata for WHO GHO indicator codes: the canonical code, full name, and supported dimensions (e.g. COUNTRY, REGION, SEX, YEAR, WORLDBANKINCOMEGROUP, AGEGROUP). Call this before who_query_indicator_data to confirm valid filter dimensions. Processes the first 10 entries and returns unprocessedCodes to submit next. Many valid indicators have no dimension listing upstream — those return an empty dimensions array with dimensionsNote. Processed codes absent from both the catalog and dimension table appear in notFound. No found entries raises all_not_found only when no unprocessed entries remain.',
+    'Fetch the canonical code, full name, observation availability and listed dimensions (e.g. COUNTRY, REGION, SEX, YEAR, WORLDBANKINCOMEGROUP, AGEGROUP) for WHO GHO indicators. Check availability before who_query_indicator_data. For empty indicators, use who_search_indicators to find another code. Missing dimension listings return an empty dimensions array with dimensionsNote and do not establish availability. Processes the first 10 entries and returns unprocessedCodes to submit next. Processed codes absent from both the catalog and dimension table appear in notFound. No found entries raises all_not_found only when no unprocessed entries remain.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   input: z.object({
     indicator_codes: z
@@ -44,6 +45,7 @@ export const whoGetIndicatorMetadata = tool('who_get_indicator_metadata', {
               .describe(
                 'Decoded catalog name; the code itself when only dimension metadata resolves.',
               ),
+            availability: availabilitySchema,
             dimensions: z
               .array(
                 z
@@ -66,7 +68,7 @@ export const whoGetIndicatorMetadata = tool('who_get_indicator_metadata', {
               .string()
               .optional()
               .describe(
-                'Present only when dimensions is empty: explains that the listing is missing upstream rather than the indicator being absent, and how to recover the dimensions from a sample data row.',
+                'When dimensions is empty, explains the missing listing and the next step given observation availability.',
               ),
           })
           .describe('Metadata for one indicator.'),
@@ -117,6 +119,7 @@ export const whoGetIndicatorMetadata = tool('who_get_indicator_metadata', {
     for (const ind of result.indicators) {
       lines.push(
         `**${escapeMarkdownInline(ind.indicatorCode)}:** ${escapeMarkdownInline(ind.indicatorName)}`,
+        `**Availability:** ${ind.availability}`,
       );
       lines.push(
         ind.dimensions.length > 0

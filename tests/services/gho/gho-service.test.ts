@@ -167,6 +167,64 @@ describe('GhoService — request construction', () => {
     expect(params.get('$select')).toContain('NumericValue');
   });
 
+  it.each([DESC_ORDER, ASC_ORDER])(
+    'keeps annual and undated nonnumeric rows under %s',
+    async (orderBy) => {
+      http.route({
+        match: () => true,
+        respond: () =>
+          Response.json({
+            value: [
+              { ...dataRow, TimeDimensionValue: '2021', NumericValue: 0 },
+              {
+                IndicatorCode: 'WHOSIS_000001',
+                TimeDim: null,
+                TimeDimensionValue: null,
+                NumericValue: null,
+              },
+            ],
+          }),
+      });
+      const { rows } = await newService().queryData(
+        { ...baseQueryParams, orderBy },
+        createMockContext(),
+      );
+      expect(paramsOf(http).has('$filter')).toBe(false);
+      expect(rows[0]).toMatchObject({ year: 2021, numericValue: 0 });
+      expect(rows[0]).not.toHaveProperty('period');
+      expect(rows[1]).toEqual({ indicatorCode: 'WHOSIS_000001' });
+    },
+  );
+
+  it('selects the published period and keeps it independent of TimeDim', async () => {
+    http.route({
+      match: () => true,
+      respond: () =>
+        Response.json({
+          value: [
+            { IndicatorCode: 'SP_DYN_MRBF18', TimeDim: 2017, TimeDimensionValue: '2010-2017' },
+            { IndicatorCode: 'OTHER', TimeDimensionValue: '2017' },
+            { IndicatorCode: 'OTHER', TimeDim: 2016, TimeDimensionValue: '2017' },
+            { IndicatorCode: 'OTHER', TimeDim: 2016, TimeDimensionValue: '' },
+          ],
+        }),
+    });
+    const { rows } = await newService().queryData(
+      { ...baseQueryParams, yearTo: 2010 },
+      createMockContext(),
+    );
+    expect(paramsOf(http).get('$select')?.split(',')).toContain('TimeDimensionValue');
+    expect(paramsOf(http).get('$filter')).toBe(
+      '(year(TimeDimensionBegin) le 2010 or (TimeDimensionBegin eq null and TimeDim le 2010))',
+    );
+    expect(rows).toEqual([
+      { indicatorCode: 'SP_DYN_MRBF18', year: 2017, period: '2010-2017' },
+      { indicatorCode: 'OTHER', period: '2017' },
+      { indicatorCode: 'OTHER', year: 2016, period: '2017' },
+      { indicatorCode: 'OTHER', year: 2016 },
+    ]);
+  });
+
   it('queryData selects both parent-location fields (#15)', async () => {
     http.route({
       match: (req) => req.url.startsWith(`${BASE}/WHOSIS_000001?`),
@@ -534,7 +592,9 @@ describe('GhoService — request construction', () => {
 
       // URLSearchParams substitutes U+FFFD for an unpaired surrogate instead of
       // throwing, so these fields carry no fail-fast obligation.
-      expect(http.calls).toHaveLength(_name === 'listDimensionValues parentCode' ? 2 : 1);
+      expect(http.calls).toHaveLength(
+        _name === 'listDimensionValues parentCode' || _name === 'queryData countryCodes' ? 2 : 1,
+      );
       expect(http.calls[0]!.request.url).toContain('%EF%BF%BD');
     },
   );
@@ -630,7 +690,7 @@ describe('GhoService — data-source coordinate and aggregate spatial types (#39
     );
 
     expect(filterOf()).toBe(
-      "SpatialDimType eq 'COUNTRY' and SpatialDim in ('BGD') and TimeDim ge 1992 and TimeDim le 1992 and Dim1Type eq 'SEX' and Dim1 eq 'SEX_BTSX' and Dim2 eq 'AGEGROUP_YEARS0-4' and Dim3 eq 'CHILDCAUSE_CH9' and DataSourceDim eq 'DATASOURCE_NLIS''312831'",
+      "SpatialDimType eq 'COUNTRY' and SpatialDim in ('BGD') and (year(TimeDimensionEnd) ge 1992 or (TimeDimensionEnd eq null and TimeDim ge 1992)) and (year(TimeDimensionBegin) le 1992 or (TimeDimensionBegin eq null and TimeDim le 1992)) and Dim1Type eq 'SEX' and Dim1 eq 'SEX_BTSX' and Dim2 eq 'AGEGROUP_YEARS0-4' and Dim3 eq 'CHILDCAUSE_CH9' and DataSourceDim eq 'DATASOURCE_NLIS''312831'",
     );
   });
 
@@ -667,7 +727,7 @@ describe('GhoService — data-source coordinate and aggregate spatial types (#39
     );
 
     expect(filterOf()).toBe(
-      "SpatialDimType eq 'GLOBAL' and TimeDim ge 2021 and Dim1Type eq 'SEX' and Dim1 eq 'SEX_BTSX'",
+      "SpatialDimType eq 'GLOBAL' and (year(TimeDimensionEnd) ge 2021 or (TimeDimensionEnd eq null and TimeDim ge 2021)) and Dim1Type eq 'SEX' and Dim1 eq 'SEX_BTSX'",
     );
   });
 
@@ -1152,6 +1212,108 @@ describe('GhoService — shared service contracts', () => {
     expect(paramsOf(http, 1).get('$filter')).toBe("IndicatorCode eq 'ODD''CODE'");
   });
 
+  it('shares resolution across retries but refreshes it on the next request', async () => {
+    let lookups = 0;
+    let queries = 0;
+    http.route({
+      match: () => true,
+      respond: (request) => {
+        if (request.url.includes('/DimensionValues?')) {
+          lookups++;
+          return Response.json({ '@odata.count': 1, value: [countryValue] });
+        }
+        queries++;
+        return queries === 1
+          ? new Response(null, { status: 503 })
+          : Response.json({ '@odata.count': 1, value: [dataRow] });
+      },
+    });
+    const service = newService();
+    for (let index = 1; index <= 2; index++) {
+      expect(
+        await settle(
+          service.queryData({ ...baseQueryParams, countryCodes: ['Japan'] }, createMockContext()),
+        ),
+      ).toBeUndefined();
+      expect(lookups).toBe(index);
+      expect(queries).toBe(index + 1);
+    }
+  });
+
+  it.each(['missing count', 'duplicate', 'short', 'changed count', 'invalid', 'unavailable'])(
+    'discards partial country resolution on %s',
+    async (failure) => {
+      http.route({
+        match: () => true,
+        respond: (request) => {
+          if (!request.url.includes('/DimensionValues?'))
+            return Response.json({ '@odata.count': 1, value: [dataRow] });
+          if (new URL(request.url).searchParams.get('$skip') === '0')
+            return Response.json({ '@odata.count': 2, value: [countryValue] });
+          const second = { Code: 'KEN', Title: 'Kenya' };
+          switch (failure) {
+            case 'missing count':
+              return Response.json({ value: [second] });
+            case 'duplicate':
+              return Response.json({ '@odata.count': 2, value: [countryValue] });
+            case 'short':
+              return Response.json({ '@odata.count': 2, value: [] });
+            case 'changed count':
+              return Response.json({ '@odata.count': 3, value: [second] });
+            case 'invalid':
+              return Response.json({ '@odata.count': 2, value: [{ Code: 'KEN' }] });
+            default:
+              return new Response(null, { status: 503 });
+          }
+        },
+      });
+      const result = await newService().queryData(
+        { ...baseQueryParams, countryCodes: ['JPN', 'Japan'] },
+        createMockContext(),
+      );
+      expect(result).toMatchObject({
+        rows: [{ spatialDim: 'JPN' }],
+        countries: { codes: ['JPN'], skipped: ['Japan'], status: 'unavailable' },
+      });
+      expect(http.calls).toHaveLength(3);
+      expect(paramsOf(http, 2).get('$filter')).toContain("in ('JPN')");
+    },
+  );
+
+  it.each([true, false])(
+    'preserves the shared country deadline and cancellation (cancel %s)',
+    async (cancel) => {
+      const caller = new AbortController();
+      const urls: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, options: RequestInit) => {
+          urls.push(url);
+          const signal = options.signal!;
+          return new Promise<Response>((_resolve, reject) =>
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+          );
+        }),
+      );
+      const start = Date.now();
+      const pending = newService()
+        .queryData(
+          { ...baseQueryParams, countryCodes: ['JPN', 'Japan'] },
+          createMockContext({ signal: caller.signal }),
+        )
+        .catch((err: ServiceError) => err);
+      await vi.advanceTimersByTimeAsync(0);
+      if (cancel) caller.abort();
+      await vi.runAllTimersAsync();
+      expect(await pending).toMatchObject({
+        code: cancel ? JsonRpcErrorCode.RequestCancelled : JsonRpcErrorCode.Timeout,
+      });
+      expect(urls[0]).toContain('/DIMENSION/COUNTRY/DimensionValues');
+      expect(urls).toHaveLength(cancel ? 1 : 2);
+      expect(Date.now() - start).toBe(cancel ? 0 : 30_000);
+    },
+  );
+
   it('shares the original deadline with the exact-code fallback request', async () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal(
@@ -1242,6 +1404,182 @@ describe('GhoService — shared service contracts', () => {
     expect(Date.now() - start).toBeLessThan(30_000);
   });
 
+  it.each([
+    [{}, 0, 'empty', 1],
+    [{ countryCodes: [] as string[], dataSource: '' }, 0, 'empty', 1],
+    [{ yearFrom: 2999 }, 0, 'empty', 2],
+    [{ numericOnly: true }, 2, 'available', 2],
+    [{ dataSource: 'NO' }, 1, 'available', 2],
+    [{ sex: 'SEX_FMLE' }, 0, 'empty', 2],
+  ] as const)(
+    'classifies an empty page for %j and unfiltered total %i',
+    async (filters, count, availability, calls) => {
+      http.route({
+        match: () => true,
+        respond: (req) =>
+          Response.json({
+            value: [],
+            '@odata.count': new URL(req.url).searchParams.has('$filter') ? 0 : count,
+          }),
+      });
+      const result = await newService().queryData(
+        { ...baseQueryParams, ...filters, offset: 12 },
+        createMockContext(),
+      );
+      expect(result).toMatchObject({ availability, totalRows: 0 });
+      expect(http.calls).toHaveLength(calls);
+      if (calls === 2) {
+        expect(Object.fromEntries(paramsOf(http, 1))).toEqual({ $top: '0', $count: 'true' });
+        expect(new URL(http.calls[1]!.request.url).pathname).toBe('/api/WHOSIS_000001');
+      }
+    },
+  );
+
+  it.each([undefined, null, -1, 0.5, '0', false, Number.MAX_SAFE_INTEGER + 1])(
+    'does not infer availability from count %j',
+    async (count) => {
+      http.route({
+        match: () => true,
+        respond: (req) =>
+          Response.json({
+            value: [],
+            '@odata.count': new URL(req.url).searchParams.has('$filter') ? 0 : count,
+          }),
+      });
+      for (const numericOnly of [false, true]) {
+        const result = await newService().queryData(
+          { ...baseQueryParams, numericOnly },
+          createMockContext(),
+        );
+        expect(result).toMatchObject({ availability: 'unknown' });
+      }
+      expect(http.calls).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    () => new Response(null, { status: 404 }),
+    () => new Response('bad'),
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('network failure'));
+          },
+        }),
+      ),
+    () => Response.json({ '@odata.count': 0, error: {}, value: [] }),
+    () => Response.json({ '@odata.count': 0, value: [dataRow] }),
+    () => Response.json(null),
+  ])('keeps a filtered miss unconfirmed after a failed count %#', async (probe) => {
+    http.route({
+      match: () => true,
+      respond: (req) =>
+        new URL(req.url).searchParams.has('$filter')
+          ? Response.json({ value: [], '@odata.count': 0 })
+          : probe(),
+    });
+    const result = await newService().queryData(
+      { ...baseQueryParams, numericOnly: true },
+      createMockContext(),
+    );
+    expect(result).toMatchObject({ availability: 'unknown' });
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('does not probe a filtered past-end page or override rows with a zero count', async () => {
+    http.route({
+      match: () => true,
+      respond: (req) =>
+        new URL(req.url).searchParams.get('$skip') === '5'
+          ? Response.json({ value: [], '@odata.count': 5 })
+          : Response.json({ value: [dataRow], '@odata.count': 0 }),
+    });
+    const service = newService();
+    const page = await service.queryData(
+      { ...baseQueryParams, offset: 5, numericOnly: true },
+      createMockContext(),
+    );
+    expect(page).toMatchObject({ totalRows: 5, rows: [] });
+    const populated = await service.queryData(
+      { ...baseQueryParams, numericOnly: true },
+      createMockContext(),
+    );
+    expect(populated.rows).toHaveLength(1);
+    expect(populated.totalRows).toBeUndefined();
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it.each([
+    ['query', 'headers'],
+    ['query', 'body'],
+    ['metadata', 'headers'],
+    ['metadata', 'body'],
+  ])(
+    'shares one deadline across %s and optional count %s while propagating caller cancellation',
+    async (path, phase) => {
+      for (const cancel of [false, true]) {
+        const caller = new AbortController();
+        const ctx = createMockContext({ signal: caller.signal });
+        let probes = 0;
+        vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+          const request = new URL(url);
+          if (request.searchParams.get('$top') !== '0') {
+            await new Promise<void>((resolve) => setTimeout(resolve, 20000));
+            if (request.pathname.endsWith('/Indicator')) {
+              const code = request.searchParams.get('$filter')!.split("'")[1];
+              return Response.json({ value: [{ IndicatorCode: code, IndicatorName: code }] });
+            }
+            return Response.json({ value: [], '@odata.count': 0 });
+          }
+          probes++;
+          const signal = options.signal!;
+          if (phase === 'body')
+            return new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('{'));
+                  signal.addEventListener('abort', () => controller.error(signal.reason), {
+                    once: true,
+                  });
+                },
+              }),
+            );
+          return new Promise<Response>((_, reject) =>
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+          );
+        });
+        const codes = Array.from({ length: 10 }, (_, i) => `C${i}`);
+        const start = Date.now();
+        const pending = (
+          path === 'metadata'
+            ? newService().getIndicatorMetadata(codes, ctx)
+            : newService().queryData({ ...baseQueryParams, numericOnly: true }, ctx)
+        ).catch((err: unknown) => err);
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(probes).toBeGreaterThan(0);
+        expect(probes).toBeLessThan(10);
+        if (cancel) caller.abort();
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        if (cancel) expect(result).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+        else {
+          expect(Date.now() - start).toBe(30000);
+          expect(result).toMatchObject(
+            path === 'metadata'
+              ? {
+                  indicators: codes.map((indicatorCode) => ({
+                    indicatorCode,
+                    availability: 'unknown',
+                  })),
+                }
+              : { availability: 'unknown' },
+          );
+        }
+      }
+    },
+  );
+
   it('resolves canonical metadata and keeps ordered dimension-only and missing echoes', async () => {
     http.route({
       match: () => true,
@@ -1277,8 +1615,10 @@ describe('GhoService — shared service contracts', () => {
     expect(result.indicators[1]).toEqual({
       indicatorCode: 'raw',
       indicatorName: 'raw',
+      availability: 'unknown',
       dimensions: [{ dimension: 'SEX', dimensionName: 'Sex' }],
     });
+    expect(http.calls).toHaveLength(10);
     expect(result.notFound).toEqual(['�']);
   });
 

@@ -91,11 +91,31 @@ describe('whoDimensionValuesPageResource — input validation', () => {
     ).toThrow();
   });
 
+  it.each(['1000', '1001'])('advances by actual rows for limit %s', async (limit) => {
+    mockService.listDimensionValues.mockResolvedValue(page([{ code: 'A', label: 'A' }], 2000));
+    const ctx = createMockContext();
+    const params = whoDimensionValuesPageResource.params!.parse({
+      dimensionCode: 'DATASOURCE',
+      limit,
+      offset: '2',
+    });
+    const result = await whoDimensionValuesPageResource.handler(params, ctx);
+    expect(mockService.listDimensionValues).toHaveBeenLastCalledWith(
+      { dimensionCode: 'DATASOURCE', limit: 1000, offset: 2 },
+      ctx,
+    );
+    const prefix = limit === '1001' ? 'Requested limit 1001; applied limit 1000. ' : '';
+    expect(result).toMatchObject({
+      nextOffset: 3,
+      notice: `${prefix}Showing 1 of 2000 values (offset 2). Read the same URI with offset 3 for the next page.`,
+    });
+  });
+
   it('accepts a limit above the ceiling for bounded processing', () => {
     expect(() =>
       whoDimensionValuesPageResource.params!.parse({
         dimensionCode: 'COUNTRY',
-        limit: '501',
+        limit: '1001',
         offset: '0',
       }),
     ).not.toThrow();

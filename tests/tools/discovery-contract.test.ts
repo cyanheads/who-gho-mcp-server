@@ -50,6 +50,7 @@ describe('discovery contracts', () => {
       {
         indicatorCode: 'WHOSIS_000001',
         indicatorName: 'Life expectancy',
+        availability: 'available',
         dimensions: [{ dimension: 'SEX', dimensionName: 'Sex' }],
       },
     ];
@@ -134,6 +135,7 @@ describe('discovery contracts', () => {
         {
           indicatorCode: hostile,
           indicatorName: hostile,
+          availability: 'unknown',
           dimensions: [{ dimension: hostile, dimensionName: hostile }],
           dimensionsNote: hostile,
         },

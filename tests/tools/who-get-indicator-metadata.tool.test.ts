@@ -10,7 +10,7 @@ import {
   createMockContext,
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { whoGetIndicatorMetadata } from '@/mcp-server/tools/definitions/who-get-indicator-metadata.tool.js';
 import * as ghoServiceModule from '@/services/gho/gho-service.js';
 
@@ -35,6 +35,11 @@ const mockService = {
 };
 
 vi.spyOn(ghoServiceModule, 'getGhoService').mockReturnValue(mockService as never);
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', async () => Response.json({ '@odata.count': 1, value: [] }));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('whoGetIndicatorMetadata — advertised batch bounds (#41)', () => {
   const codes = (
@@ -91,6 +96,7 @@ describe('whoGetIndicatorMetadata', () => {
     expect(result.indicators).toHaveLength(1);
     expect(result.indicators[0]?.indicatorCode).toBe('WHOSIS_000001');
     expect(result.indicators[0]?.dimensions).toHaveLength(2);
+    expect(result.indicators[0]?.availability).toBe('available');
     expect(result.notFound).toHaveLength(0);
   });
 
@@ -200,6 +206,7 @@ describe('whoGetIndicatorMetadata', () => {
         {
           indicatorCode: 'WHOSIS_000001',
           indicatorName: 'Life expectancy at birth (years)',
+          availability: 'available' as const,
           dimensions: [
             { dimension: 'COUNTRY', dimensionName: 'Country' },
             { dimension: 'SEX', dimensionName: 'Sex' },

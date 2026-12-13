@@ -29,12 +29,12 @@ describe('whoSearchIndicators — input validation', () => {
   });
 
   it('accepts an oversized limit for bounded processing', () => {
-    expect(whoSearchIndicators.input.parse({ query: 'test', limit: 101 }).limit).toBe(101);
+    expect(whoSearchIndicators.input.parse({ query: 'test', limit: 1001 }).limit).toBe(1001);
   });
 
-  it('accepts limit at boundary: 1 and 100', () => {
+  it('accepts limit at boundary: 1 and 1000', () => {
     expect(() => whoSearchIndicators.input.parse({ query: 'test', limit: 1 })).not.toThrow();
-    expect(() => whoSearchIndicators.input.parse({ query: 'test', limit: 100 })).not.toThrow();
+    expect(() => whoSearchIndicators.input.parse({ query: 'test', limit: 1000 })).not.toThrow();
   });
 
   it('applies default limit 20 when not provided', () => {

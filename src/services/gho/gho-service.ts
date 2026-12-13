@@ -3,10 +3,10 @@
  * @module services/gho/gho-service
  */
 
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import {
-  type McpError,
+  McpError,
   notFound,
   requestCancelled,
   serviceUnavailable,
@@ -15,6 +15,7 @@ import {
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { httpErrorFromResponse, withRetry } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
+import { MAX_PAGE_SIZE } from '@/utils/read-limit.js';
 import { wellFormed } from '@/utils/well-formed.js';
 import { decodeIndicatorName } from './decode-indicator-name.js';
 import type {
@@ -36,8 +37,43 @@ import type {
 /** Dimensions that are internal publishing workflow states, not user-filterable data dimensions. */
 const INTERNAL_DIMENSIONS = new Set(['PUBLISHSTATE']);
 
-const DIMENSIONS_UNAVAILABLE =
-  'The GHO dimension table lists no dimensions for this indicator. The code is valid and may still return data — call who_query_indicator_data for a sample row and read dim1Type, dim2Type, and dim3Type to see which dimensions it actually uses.';
+/** WHO returns 404 for query strings over 2,048 bytes, even on valid indicators. */
+const WHO_QUERY_LIMIT_BYTES = 2048;
+
+type Availability = IndicatorMetadata['availability'];
+const DIMENSIONS_UNAVAILABLE = {
+  available:
+    'WHO lists no dimensions for this indicator but publishes observations. Call who_query_indicator_data for a sample row and read dim1Type, dim2Type, and dim3Type to identify its dimensions.',
+  empty:
+    'WHO lists no dimensions for this indicator and reports no observations. Use who_search_indicators to find another code.',
+  unknown:
+    'WHO lists no dimensions for this indicator. Observation availability is unknown. If who_query_indicator_data returns a sample row, read dim1Type, dim2Type, and dim3Type to identify its dimensions.',
+} satisfies Record<Availability, string>;
+
+const observationCount = z.int().nonnegative();
+const countryPage = z.object({
+  '@odata.count': z.int().positive(),
+  value: z
+    .array(z.object({ Code: z.string().trim().min(1), Title: z.string().trim().min(1) }))
+    .nonempty(),
+  error: z.never().optional(),
+});
+
+type CountryFilter = {
+  codes: string[];
+  skipped: string[];
+  status: 'complete' | 'unavailable';
+};
+
+/** WHO labels have at least four letters. ME1, SDN736 and underscore identifiers stay literal. */
+const isCountryLabel = (value: string) =>
+  !value.includes('_') && /^(?:\P{L}*\p{L}){4}/u.test(value);
+
+const countPage = z.object({
+  '@odata.count': observationCount,
+  value: z.tuple([]),
+  error: z.never().optional(),
+});
 
 export class GhoService {
   private readonly baseUrl: string;
@@ -210,6 +246,7 @@ export class GhoService {
     indicatorCodes: string[],
     ctx: Context,
   ): Promise<{ indicators: IndicatorMetadata[]; notFound: string[] }> {
+    const deadline = Date.now() + this.timeoutMs;
     const [dimensionMap, ...catalogs] = await Promise.all([
       this.getIndicatorDimensions(indicatorCodes, ctx),
       ...indicatorCodes.map(async (code) => ({
@@ -219,6 +256,7 @@ export class GhoService {
     ]);
     const indicators: IndicatorMetadata[] = [];
     const missing: string[] = [];
+    const availability = new Map<string, Availability>();
     for (const { code, indicators: catalogEntries } of catalogs) {
       const dimensions = dimensionMap.get(code) as IndicatorDimensionEntry[];
       const catalog = catalogEntries.find(
@@ -228,30 +266,155 @@ export class GhoService {
         missing.push(wellFormed(code));
         continue;
       }
+      if (catalog) availability.set(catalog.indicatorCode, 'unknown');
       indicators.push({
         indicatorCode: catalog?.indicatorCode ?? wellFormed(code),
         indicatorName: catalog?.indicatorName ?? wellFormed(code),
         dimensions,
-        ...(dimensions.length === 0 && { dimensionsNote: DIMENSIONS_UNAVAILABLE }),
+        availability: 'unknown',
       });
     }
+
+    // Count only canonical catalog codes. All workers draw from the same queue and time budget.
+    const remainingMs = deadline - Date.now();
+    if (availability.size && remainingMs > 0) {
+      const timer = new AbortController();
+      const timeout = setTimeout(() => timer.abort(), remainingMs);
+      const signal = AbortSignal.any([ctx.signal, timer.signal]);
+      const codes = availability.keys();
+      const worker = async () => {
+        for (const code of codes) {
+          if (signal.aborted) break;
+          availability.set(code, await this.checkAvailability(code, ctx, signal));
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(4, availability.size) }, worker));
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    if (ctx.signal.aborted) throw requestCancelled('Request cancelled by the caller.');
+    for (const indicator of indicators) {
+      indicator.availability = availability.get(indicator.indicatorCode) ?? 'unknown';
+      if (indicator.dimensions.length === 0)
+        indicator.dimensionsNote = DIMENSIONS_UNAVAILABLE[indicator.availability];
+    }
     return { indicators, notFound: missing };
+  }
+
+  /** One best-effort count. A failed probe must not replay the query or invalidate metadata. */
+  private async checkAvailability(
+    code: string,
+    ctx: Context,
+    signal: AbortSignal,
+  ): Promise<Availability> {
+    const qs = new URLSearchParams({ $count: 'true', $top: '0' });
+    const url = `${this.baseUrl}/${this.encodePathSegment(code, 'indicatorCode')}?${qs}`;
+    try {
+      const result = countPage.safeParse(await this.getJson<unknown>(url, ctx, signal));
+      if (!result.success) return 'unknown';
+      return result.data['@odata.count'] === 0 ? 'empty' : 'available';
+    } catch (error) {
+      if (ctx.signal.aborted) throw requestCancelled('Request cancelled by the caller.');
+      if (signal.aborted || error instanceof McpError) return 'unknown';
+      throw error;
+    }
+  }
+
+  /** A partial vocabulary cannot establish that a label has a unique match. */
+  private async countryLabels(
+    ctx: Context,
+    signal: AbortSignal,
+  ): Promise<Map<string, string | null> | undefined> {
+    const labels = new Map<string, string | null>();
+    const codes = new Set<string>();
+    let total: number | undefined;
+    do {
+      const qs = new URLSearchParams({
+        $top: String(MAX_PAGE_SIZE),
+        $skip: String(codes.size),
+        $count: 'true',
+        $orderby: 'Code',
+      });
+      const url = `${this.baseUrl}/DIMENSION/COUNTRY/DimensionValues?${qs}`;
+      const page = countryPage.safeParse(await this.getJson<unknown>(url, ctx, signal));
+      if (!page.success) return;
+      total ??= page.data['@odata.count'];
+      if (total !== page.data['@odata.count']) return;
+      for (const { Code, Title } of page.data.value) {
+        const key = Code.toLowerCase();
+        if (codes.has(key)) return;
+        codes.add(key);
+        const label = Title.toLowerCase();
+        labels.set(label, labels.has(label) ? null : Code);
+      }
+    } while (codes.size < total);
+    return codes.size === total ? labels : undefined;
+  }
+
+  private async resolveCountries(
+    values: string[],
+    ctx: Context,
+    signal: AbortSignal,
+  ): Promise<CountryFilter> {
+    // Leave time for the observation query even if discovery stalls.
+    const timer = new AbortController();
+    const timeout = setTimeout(() => timer.abort(), this.timeoutMs / 2);
+    let labels: Map<string, string | null> | undefined;
+    try {
+      labels = await this.countryLabels(ctx, AbortSignal.any([signal, timer.signal]));
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!timer.signal.aborted && !(error instanceof McpError)) throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+    const codes: string[] = [];
+    const skipped: string[] = [];
+    for (const value of values) {
+      const code = isCountryLabel(value) ? labels?.get(value.trim().toLowerCase()) : value;
+      if (code) codes.push(code);
+      else skipped.push(wellFormed(value));
+    }
+    if (!codes.length) {
+      if (!labels)
+        throw serviceUnavailable('WHO COUNTRY lookup is unavailable.', {
+          reason: 'country_lookup_unavailable',
+          retryable: false,
+        });
+      throw validationError('No country label matched a unique WHO COUNTRY entry.', {
+        reason: 'unresolved_country',
+      });
+    }
+    return { codes, skipped, status: labels ? 'complete' : 'unavailable' };
   }
 
   /** Query data rows for an indicator with optional OData filters. */
   queryData(
     params: DataQueryParams,
     ctx: Context,
-  ): Promise<{ rows: DataRow[]; totalRows: number; truncated: boolean }> {
+  ): Promise<{
+    rows: DataRow[];
+    totalRows?: number;
+    truncated?: boolean;
+    availability: Availability;
+    countries?: CountryFilter;
+  }> {
+    let countries: CountryFilter | undefined;
     return this.retry(ctx, 'GhoService.queryData', async (signal) => {
+      const indicatorPath = this.encodePathSegment(params.indicatorCode, 'indicatorCode');
       const filterParts: string[] = [];
 
       // Spatial filter: at most one of country/region/income group/caller-named type
       const codeList = (codes: string[]) =>
         codes.map((c) => `'${this.escapeODataString(c)}'`).join(',');
       if (params.countryCodes?.length) {
+        if (!countries && params.countryCodes.some(isCountryLabel)) {
+          countries = await this.resolveCountries(params.countryCodes, ctx, signal);
+        }
         filterParts.push(
-          `SpatialDimType eq 'COUNTRY' and SpatialDim in (${codeList(params.countryCodes)})`,
+          `SpatialDimType eq 'COUNTRY' and SpatialDim in (${codeList(countries?.codes ?? params.countryCodes)})`,
         );
       } else if (params.regionCodes?.length) {
         filterParts.push(
@@ -270,9 +433,19 @@ export class GhoService {
         );
       }
 
-      // Year range
-      if (params.yearFrom != null) filterParts.push(`TimeDim ge ${params.yearFrom}`);
-      if (params.yearTo != null) filterParts.push(`TimeDim le ${params.yearTo}`);
+      /**
+       * Ask WHO for inclusive overlap in its own calendar. Converting January 1
+       * to UTC can move it into December. Fall back per missing boundary.
+       */
+      if (params.yearFrom != null)
+        filterParts.push(
+          `(year(TimeDimensionEnd) ge ${params.yearFrom} or (TimeDimensionEnd eq null and TimeDim ge ${params.yearFrom}))`,
+        );
+      if (params.yearTo != null)
+        filterParts.push(
+          `(year(TimeDimensionBegin) le ${params.yearTo} or (TimeDimensionBegin eq null and TimeDim le ${params.yearTo}))`,
+        );
+      if (params.numericOnly) filterParts.push('NumericValue ne null');
 
       // Dim1 filter: sex takes precedence, then arbitrary dim1_value
       if (params.sex) {
@@ -293,6 +466,7 @@ export class GhoService {
         'SpatialDimType',
         'SpatialDim',
         'TimeDim',
+        'TimeDimensionValue',
         'ParentLocation',
         'ParentLocationCode',
         'Dim1Type',
@@ -320,11 +494,25 @@ export class GhoService {
         qs.set('$filter', filterParts.join(' and '));
       }
 
-      const url = `${this.baseUrl}/${this.encodePathSegment(params.indicatorCode, 'indicatorCode')}?${qs}`;
+      /**
+       * URLSearchParams emits ASCII. Literal commas decode identically and save
+       * two bytes each. Only fetch full rows when the projection still won't fit.
+       */
+      let query = qs.toString();
+      if (query.length > WHO_QUERY_LIMIT_BYTES) query = query.replaceAll('%2C', ',');
+      if (query.length > WHO_QUERY_LIMIT_BYTES) {
+        qs.delete('$select');
+        query = qs.toString().replaceAll('%2C', ',');
+      }
+      const url = `${this.baseUrl}/${indicatorPath}?${query}`;
       const response = await this.fetchRaw(url, ctx, signal);
 
-      // 404 means unknown indicator code
       if (response.status === 404) {
+        if (query.length > WHO_QUERY_LIMIT_BYTES) {
+          throw validationError('The query exceeds the WHO query length limit and returned 404.', {
+            reason: 'query_too_long',
+          });
+        }
         throw notFound(`Indicator code "${params.indicatorCode}" not found in the GHO catalog.`, {
           reason: 'indicator_not_found',
           indicatorCode: wellFormed(params.indicatorCode),
@@ -363,10 +551,28 @@ export class GhoService {
         throw await this.httpError(response, url, ctx);
       }
 
-      const totalRows = data['@odata.count'] ?? data.value.length;
       const rows = data.value.map((r) => this.normalizeRow(r, params.includeUncertainty));
-
-      return { rows, totalRows, truncated: params.offset + rows.length < totalRows };
+      const totalRows = observationCount.safeParse(data['@odata.count']).data;
+      const end = params.offset + rows.length;
+      if (totalRows === undefined || (rows.length > 0 && totalRows < end))
+        return {
+          rows,
+          ...(countries && { countries }),
+          availability: rows.length ? 'available' : 'unknown',
+        };
+      let availability: Availability = 'available';
+      if (totalRows === 0) {
+        availability = filterParts.length
+          ? await this.checkAvailability(params.indicatorCode, ctx, signal)
+          : 'empty';
+      }
+      return {
+        rows,
+        ...(countries && { countries }),
+        totalRows,
+        truncated: end < totalRows,
+        availability,
+      };
     });
   }
 
@@ -374,6 +580,10 @@ export class GhoService {
     return {
       indicatorCode: r.IndicatorCode,
       ...(r.TimeDim != null && { year: r.TimeDim }),
+      ...(r.TimeDimensionValue &&
+        (r.TimeDim == null || r.TimeDimensionValue !== String(r.TimeDim)) && {
+          period: r.TimeDimensionValue,
+        }),
       ...(r.SpatialDimType && { spatialDimType: r.SpatialDimType }),
       ...(r.SpatialDim && { spatialDim: r.SpatialDim }),
       // Upstream carries no label for the row's own spatial entity — ParentLocation is
@@ -467,7 +677,10 @@ export class GhoService {
    */
   private async parseJsonBody<T>(response: Response, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted();
-    const text = await response.text();
+    const text = await response.text().catch((cause: unknown) => {
+      signal.throwIfAborted();
+      throw serviceUnavailable('Could not read the GHO API response body.', undefined, { cause });
+    });
     signal.throwIfAborted();
     if (/^\s*<(!DOCTYPE\s+html|html[\s>])/i.test(text)) {
       throw serviceUnavailable(

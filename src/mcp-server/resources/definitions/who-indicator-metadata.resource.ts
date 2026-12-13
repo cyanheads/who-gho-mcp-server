@@ -6,12 +6,13 @@
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { getGhoService } from '@/services/gho/gho-service.js';
+import { availabilitySchema } from '@/services/gho/types.js';
 import { wellFormed } from '@/utils/well-formed.js';
 
 export const whoIndicatorMetadataResource = resource('who://indicator/{indicatorCode}/metadata', {
   name: 'who-indicator-metadata',
   description:
-    'Metadata for a single WHO GHO indicator: canonical code, full name, and the dimension types it supports for filtering. Dimensions come back empty with a dimensionsNote when the GHO dimension table lists none for the code — that is a gap upstream, not a missing indicator. Stable and suitable as injectable context before calling who_query_indicator_data.',
+    'Get the canonical code, full name, observation availability and listed filter dimensions for one WHO GHO indicator before calling who_query_indicator_data. A missing dimension listing returns an empty dimensions array with dimensionsNote. Check availability separately and use who_search_indicators for an alternative when it is empty.',
   mimeType: 'application/json',
   params: z.object({
     indicatorCode: z.string().describe('Indicator code, e.g. "WHOSIS_000001".'),
@@ -25,6 +26,7 @@ export const whoIndicatorMetadataResource = resource('who://indicator/{indicator
     indicatorName: z
       .string()
       .describe('Decoded catalog name; the code itself when only dimension metadata resolves.'),
+    availability: availabilitySchema,
     dimensions: z
       .array(
         z
@@ -41,7 +43,7 @@ export const whoIndicatorMetadataResource = resource('who://indicator/{indicator
       .string()
       .optional()
       .describe(
-        'Present only when dimensions is empty: explains that the listing is missing upstream rather than the indicator being absent, and how to recover the dimensions from a sample data row.',
+        'When dimensions is empty, explains the missing listing and the next step given observation availability.',
       ),
   }),
 

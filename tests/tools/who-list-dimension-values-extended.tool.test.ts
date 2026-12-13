@@ -53,7 +53,7 @@ describe('whoListDimensionValues — input validation', () => {
   it('rejects zero and accepts an oversized limit for bounded processing', () => {
     expect(() => whoListDimensionValues.input.parse({ dimension: 'COUNTRY', limit: 0 })).toThrow();
     expect(() =>
-      whoListDimensionValues.input.parse({ dimension: 'COUNTRY', limit: 501 }),
+      whoListDimensionValues.input.parse({ dimension: 'COUNTRY', limit: 1001 }),
     ).not.toThrow();
   });
 
@@ -62,7 +62,7 @@ describe('whoListDimensionValues — input validation', () => {
       whoListDimensionValues.input.parse({ dimension: 'COUNTRY', limit: 1 }),
     ).not.toThrow();
     expect(() =>
-      whoListDimensionValues.input.parse({ dimension: 'COUNTRY', limit: 500 }),
+      whoListDimensionValues.input.parse({ dimension: 'COUNTRY', limit: 1000 }),
     ).not.toThrow();
   });
 

@@ -6,7 +6,7 @@
 
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { createInMemoryStorage, createMockContext } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { whoIndicatorMetadataResource } from '@/mcp-server/resources/definitions/who-indicator-metadata.resource.js';
 import * as ghoServiceModule from '@/services/gho/gho-service.js';
 
@@ -31,6 +31,11 @@ const mockService = {
 };
 
 vi.spyOn(ghoServiceModule, 'getGhoService').mockReturnValue(mockService as never);
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', async () => Response.json({ '@odata.count': 1, value: [] }));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('whoIndicatorMetadataResource — edge cases', () => {
   beforeEach(() => {
@@ -74,6 +79,7 @@ describe('whoIndicatorMetadataResource — edge cases', () => {
     });
     const result = await whoIndicatorMetadataResource.handler(params, ctx);
     expect(result.dimensions).toHaveLength(3);
+    expect(result.availability).toBe('available');
     expect(result.dimensions.map((d) => d.dimension)).toContain('WORLDBANKINCOMEGROUP');
   });
 

@@ -25,12 +25,12 @@ describe('whoListIndicators — input validation', () => {
   });
 
   it('accepts an oversized limit for bounded processing', () => {
-    expect(whoListIndicators.input.parse({ limit: 501 }).limit).toBe(501);
+    expect(whoListIndicators.input.parse({ limit: 1001 }).limit).toBe(1001);
   });
 
-  it('accepts limit at boundaries: 1 and 500', () => {
+  it('accepts limit at boundaries: 1 and 1000', () => {
     expect(() => whoListIndicators.input.parse({ limit: 1 })).not.toThrow();
-    expect(() => whoListIndicators.input.parse({ limit: 500 })).not.toThrow();
+    expect(() => whoListIndicators.input.parse({ limit: 1000 })).not.toThrow();
   });
 
   it('rejects offset=-1 (min 0)', () => {

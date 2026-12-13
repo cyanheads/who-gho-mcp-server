@@ -6,7 +6,12 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getGhoService } from '@/services/gho/gho-service.js';
-import { applyReadLimit, readLimitSchema } from '@/utils/read-limit.js';
+import {
+  applyReadLimit,
+  MAX_PAGE_SIZE,
+  pageGuidance,
+  readLimitSchema,
+} from '@/utils/read-limit.js';
 
 export const whoListIndicators = tool('who_list_indicators', {
   title: 'List WHO GHO Indicators',
@@ -14,9 +19,9 @@ export const whoListIndicators = tool('who_list_indicators', {
     'Browse the WHO Global Health Observatory indicator catalog with pagination. Use when you want to explore indicators without a keyword, or to page through the full catalog. Use who_search_indicators when you have a keyword to narrow the results.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   input: z.object({
-    limit: readLimitSchema(500)
+    limit: readLimitSchema(MAX_PAGE_SIZE)
       .default(50)
-      .describe('Number of indicators to return per page. Default 50, max 500.'),
+      .describe(`Number of indicators to return per page. Default 50, max ${MAX_PAGE_SIZE}.`),
     offset: z
       .number()
       .int()
@@ -81,7 +86,7 @@ export const whoListIndicators = tool('who_list_indicators', {
   async handler(input, ctx) {
     const { limit, notice: clampNotice } = applyReadLimit(
       input.limit,
-      500,
+      MAX_PAGE_SIZE,
       'who_list_indicators',
       ctx,
     );
@@ -111,7 +116,7 @@ export const whoListIndicators = tool('who_list_indicators', {
       );
     } else if (hasMore) {
       notices.push(
-        `Showing ${indicators.length} of ${total} indicators (offset ${input.offset}). Request offset ${nextOffset} for the next page, raise the limit (max 500), or use who_search_indicators to narrow by keyword.`,
+        `Showing ${indicators.length} of ${total} indicators (offset ${input.offset}). ${pageGuidance(nextOffset, limit, 'use who_search_indicators to narrow by keyword')}`,
       );
     }
     if (notices.length) ctx.enrich.notice(notices.join(' '));

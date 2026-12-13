@@ -50,6 +50,23 @@ describe('whoQueryIndicatorData', () => {
     vi.clearAllMocks();
   });
 
+  it('advertises the country item constraint without affecting other spatial inputs', () => {
+    const schema = z.toJSONSchema(whoQueryIndicatorData.input);
+    const item = schema.properties?.country_codes as { items: { pattern: string } };
+    expect(item.items.pattern).toBeDefined();
+    const pattern = new RegExp(item.items.pattern);
+    for (const input of ['JP', 'us', ' Us ']) expect(pattern.test(input)).toBe(false);
+    for (const input of ['jpn', 'ME1', 'SDN736', 'Kenya', 'ÜS', 'A2'])
+      expect(pattern.test(input)).toBe(true);
+    expect(
+      whoQueryIndicatorData.input.safeParse({
+        indicator_code: 'X',
+        spatial_type: 'COUNTRY',
+        spatial_codes: ['US'],
+      }).success,
+    ).toBe(true);
+  });
+
   it('characterizes zero numeric values and two-sided zero bounds', () => {
     const text = JSON.stringify(
       whoQueryIndicatorData.format!({
@@ -149,6 +166,8 @@ describe('whoQueryIndicatorData', () => {
       });
       const notice = (result.structuredContent as { notice?: string }).notice ?? '';
       expect(notice.includes('unknown code or no data for these filters')).toBe(missing);
+      expect(notice.includes('across all pages')).toBe(!missing);
+      expect(textOf(result).includes('across all pages')).toBe(!missing);
       if (missing) {
         expect(notice).toContain('NOT_REAL');
         expect(notice).not.toContain('jpn');
@@ -444,6 +463,19 @@ describe('whoQueryIndicatorData', () => {
 describe('whoQueryIndicatorData — ordering (#13)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('preserves a period label without inventing a reporting year', async () => {
+    mockService.queryData.mockResolvedValue({
+      rows: [{ indicatorCode: 'OTHER', period: 'Round *A*' }],
+      totalRows: 1,
+      truncated: false,
+    });
+    const result = await runToolContract(whoQueryIndicatorData, { indicator_code: 'OTHER' });
+    expect(result.structuredContent).toHaveProperty('rows', [
+      { indicatorCode: 'OTHER', period: 'Round *A*' },
+    ]);
+    expect(textOf(result)).toContain('**—** | period: Round \\*A\\*');
   });
 
   it('threads the default most-recent-first ordering into the service call', async () => {
@@ -1148,6 +1180,37 @@ describe('whoQueryIndicatorData — no_data recovery', () => {
     vi.clearAllMocks();
   });
 
+  it('routes a confirmed empty indicator to search on both surfaces', async () => {
+    mockService.queryData.mockResolvedValue({
+      rows: [],
+      totalRows: 0,
+      truncated: false,
+      availability: 'empty',
+    });
+    const result = await runToolContract(whoQueryIndicatorData, { indicator_code: 'u5mr' });
+    const { data } = errorOf(result);
+    expect(data.reason).toBe('indicator_empty');
+    expect(data.recovery?.hint).toContain('who_search_indicators');
+    expect(textOf(result)).toContain(data.recovery!.hint!);
+    expect(textOf(result)).toContain('indicator_empty');
+    expect(textOf(result)).not.toContain('Broaden');
+  });
+
+  it('reports an unconfirmed empty page without declaring the indicator empty', async () => {
+    mockService.queryData.mockResolvedValue({
+      rows: [],
+      totalRows: 0,
+      truncated: false,
+      availability: 'unknown',
+    });
+    const result = await runToolContract(whoQueryIndicatorData, { indicator_code: 'imr' });
+    expect(errorOf(result).data.reason).toBe('no_data');
+    expect(result.structuredContent).toMatchObject({
+      error: { message: expect.stringContaining('unknown') },
+    });
+    expect(textOf(result)).toContain('unknown');
+  });
+
   const noDataResult = async () => {
     mockService.queryData.mockResolvedValue({ rows: [], totalRows: 0, truncated: false });
     return runToolContract(whoQueryIndicatorData, {
@@ -1156,6 +1219,20 @@ describe('whoQueryIndicatorData — no_data recovery', () => {
       dim3_value: 'CH9',
     });
   };
+
+  it('suggests year sorting on both surfaces when no numeric rows match', async () => {
+    mockService.queryData.mockResolvedValue({ rows: [], totalRows: 0, truncated: false });
+    const result = await runToolContract(whoQueryIndicatorData, {
+      indicator_code: 'SA_0000001403_ARCHIVED',
+      country_codes: ['MCO'],
+      sort: 'value_asc',
+    });
+    const { data } = errorOf(result);
+    expect(data.reason).toBe('no_data');
+    expect(data.recovery?.hint).toContain('year_desc');
+    expect(data.recovery?.hint).toContain('without numeric values');
+    expect(textOf(result)).toContain(data.recovery!.hint!);
+  });
 
   it('characterizes the no_data failure: the declared hint on both surfaces, pointing at metadata', async () => {
     const result = await noDataResult();

@@ -44,13 +44,13 @@ describe.each(['node', 'bun'])('%s configuration', (runtime) => {
     expect(result.status, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout);
     expect(output.clampLimits).toBe(enabled);
-    expect(output.accepts).toEqual(Array(6).fill(enabled));
-    const ceilings = [100, 500, 500, 1000];
-    for (const [index, ceiling] of ceilings.entries()) {
-      expect(output.schemas[index].properties.limit.maximum).toBe(enabled ? undefined : ceiling);
+    expect(output.atCeiling).toEqual(Array(6).fill(true));
+    expect(output.accepts).toEqual(Array(7).fill(enabled));
+    for (const schema of [...output.schemas.slice(0, 4), ...output.resources]) {
+      expect(schema.properties.limit.maximum).toBe(enabled ? undefined : 1000);
+      expect(schema.properties.limit.description).toContain('1000');
     }
     expect(output.schemas[4].properties.indicator_codes.maxItems).toBe(enabled ? 1000 : 10);
-    expect(output.resource.properties.limit.maximum).toBe(enabled ? undefined : 500);
   });
 
   it.each(['GHO_CLAMP_LIMITS=typo\n', 'GHO_REQUEST_TIMEOUT_MS=invalid\n'])(

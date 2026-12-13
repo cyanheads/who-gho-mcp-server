@@ -6,7 +6,7 @@
 
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { createInMemoryStorage, createMockContext } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { whoGetIndicatorMetadata } from '@/mcp-server/tools/definitions/who-get-indicator-metadata.tool.js';
 import * as ghoServiceModule from '@/services/gho/gho-service.js';
 
@@ -31,6 +31,11 @@ const mockService = {
 };
 
 vi.spyOn(ghoServiceModule, 'getGhoService').mockReturnValue(mockService as never);
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', async () => Response.json({ '@odata.count': 1, value: [] }));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('whoGetIndicatorMetadata — input validation', () => {
   it('rejects empty indicator_codes array (min 1)', () => {
@@ -126,11 +131,13 @@ describe('whoGetIndicatorMetadata — edge cases', () => {
         {
           indicatorCode: 'CODE_A',
           indicatorName: 'Indicator A',
+          availability: 'available' as const,
           dimensions: [{ dimension: 'COUNTRY', dimensionName: 'Country' }],
         },
         {
           indicatorCode: 'CODE_B',
           indicatorName: 'Indicator B',
+          availability: 'unknown' as const,
           dimensions: [
             { dimension: 'COUNTRY', dimensionName: 'Country' },
             { dimension: 'SEX', dimensionName: 'Sex' },

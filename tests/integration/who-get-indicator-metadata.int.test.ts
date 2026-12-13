@@ -27,6 +27,7 @@ const NAMES: Record<string, string> = {
   MDG_0000000026: 'Prevalence of tuberculosis',
   GB_XPD_RSDV: 'R&amp;D expenditure',
   imr: 'Infant mortality rate',
+  u5mr: 'Under-five mortality rate',
 };
 
 /** The code inside an `X eq 'CODE'` OData equality filter. */
@@ -48,7 +49,87 @@ const upstream = useGhoUpstream(
       );
     },
   },
+  {
+    match: (request) => new URL(request.url).searchParams.get('$top') === '0',
+    respond: (request) => {
+      const code = new URL(request.url).pathname.split('/').at(-1);
+      if (code === 'imr') return new Response(null, { status: 503 });
+      return odata([], code === 'u5mr' || code === 'WHOSIS_000001' ? 0 : 1);
+    },
+  },
 );
+
+it('checks each resolved code once per batch, including listed dimensions, and isolates failures', async () => {
+  for (let pass = 0; pass < 2; pass++) {
+    const before = upstream.calls.length;
+    const result = await runToolContract(whoGetIndicatorMetadata, {
+      indicator_codes: ['U5MR', 'WHOSIS_000001', 'unknownCode', 'imr', 'u5mr', 'MDG_0000000026'],
+    });
+    expect(result.structuredContent).toMatchObject({
+      indicators: [
+        {
+          indicatorCode: 'u5mr',
+          availability: 'empty',
+          dimensionsNote: expect.stringContaining('who_search_indicators'),
+        },
+        { indicatorCode: 'WHOSIS_000001', availability: 'empty' },
+        {
+          indicatorCode: 'imr',
+          availability: 'unknown',
+          dimensionsNote: expect.stringContaining('unknown'),
+        },
+        { indicatorCode: 'u5mr', availability: 'empty' },
+        {
+          indicatorCode: 'MDG_0000000026',
+          availability: 'available',
+          dimensionsNote: expect.stringContaining('dim3Type'),
+        },
+      ],
+      notFound: ['unknownCode'],
+    });
+    const { indicators } = whoGetIndicatorMetadata.output!.parse(result.structuredContent);
+    expect(indicators[0]?.dimensionsNote).not.toContain('who_query_indicator_data');
+    expect(indicators[1]?.dimensionsNote).toBeUndefined();
+    const text = result.content
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n');
+    for (const { availability, dimensionsNote } of indicators) {
+      expect(text).toContain(`**Availability:** ${availability}`);
+      if (dimensionsNote) expect(text).toContain(dimensionsNote);
+    }
+    const probes = upstream.calls
+      .slice(before)
+      .map((c) => new URL(c.request.url))
+      .filter((url) => !url.pathname.startsWith('/api/Indicator'));
+    expect(probes.map((url) => url.pathname).sort()).toEqual([
+      '/api/MDG_0000000026',
+      '/api/WHOSIS_000001',
+      '/api/imr',
+      '/api/u5mr',
+    ]);
+    for (const url of probes)
+      expect(Object.fromEntries(url.searchParams)).toEqual({ $top: '0', $count: 'true' });
+  }
+});
+
+it('retains duplicate input positions and each spelling’s dimensions after resolving identity', async () => {
+  const result = await runToolContract(whoGetIndicatorMetadata, {
+    indicator_codes: ['whosis_000001', 'absent', 'IMR', 'WHOSIS_000001', 'imr'],
+  });
+  expect(result.structuredContent).toMatchObject({
+    indicators: [
+      { indicatorCode: 'WHOSIS_000001', dimensions: [] },
+      { indicatorCode: 'imr' },
+      {
+        indicatorCode: 'WHOSIS_000001',
+        dimensions: [{ dimension: 'COUNTRY' }, { dimension: 'SEX' }],
+      },
+      { indicatorCode: 'imr' },
+    ],
+    notFound: ['absent'],
+  });
+});
 
 it('never fetches or classifies continuation entries, even when the processed prefix is all missing', async () => {
   const missing = Array.from({ length: 10 }, (_, i) => `MISSING_${i}`);
@@ -99,9 +180,15 @@ toolContractSuite(whoGetIndicatorMetadata, {
           {
             indicatorCode: 'WHOSIS_000001',
             indicatorName: 'Life expectancy at birth (years)',
+            availability: 'empty',
             dimensions: [],
           },
-          { indicatorCode: 'imr', indicatorName: 'Infant mortality rate', dimensions: [] },
+          {
+            indicatorCode: 'imr',
+            indicatorName: 'Infant mortality rate',
+            dimensions: [],
+            availability: 'unknown',
+          },
         ],
         notFound: ['missing'],
       },
@@ -116,7 +203,12 @@ toolContractSuite(whoGetIndicatorMetadata, {
       input: { indicator_codes: ['gb_xpd_rsdv'] },
       expected: {
         indicators: [
-          { indicatorCode: 'GB_XPD_RSDV', indicatorName: 'R&D expenditure', dimensions: [] },
+          {
+            indicatorCode: 'GB_XPD_RSDV',
+            indicatorName: 'R&D expenditure',
+            dimensions: [],
+            availability: 'available',
+          },
         ],
         notFound: [],
       },
@@ -130,6 +222,7 @@ toolContractSuite(whoGetIndicatorMetadata, {
           {
             indicatorCode: 'WHOSIS_000001',
             indicatorName: 'Life expectancy at birth (years)',
+            availability: 'empty',
             dimensions: [
               { dimension: 'COUNTRY', dimensionName: 'Country' },
               { dimension: 'SEX', dimensionName: 'Sex' },
@@ -153,6 +246,7 @@ toolContractSuite(whoGetIndicatorMetadata, {
           {
             indicatorCode: 'MDG_0000000026',
             indicatorName: 'Prevalence of tuberculosis',
+            availability: 'available',
             dimensions: [],
           },
         ],

@@ -5,7 +5,7 @@
 
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { createInMemoryStorage, createMockContext } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { whoIndicatorMetadataResource } from '@/mcp-server/resources/definitions/who-indicator-metadata.resource.js';
 import * as ghoServiceModule from '@/services/gho/gho-service.js';
 
@@ -30,6 +30,11 @@ const mockService = {
 };
 
 vi.spyOn(ghoServiceModule, 'getGhoService').mockReturnValue(mockService as never);
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', async () => Response.json({ '@odata.count': 1, value: [] }));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('whoIndicatorMetadataResource', () => {
   beforeEach(() => {
@@ -81,6 +86,30 @@ describe('whoIndicatorMetadataResource', () => {
       dimensionsNote: expect.stringContaining('dim1Type'),
     });
   });
+
+  it.each([
+    [0, 'empty'],
+    [null, 'unknown'],
+  ] as const)(
+    'returns availability for a catalog entry with count %s',
+    async (count, availability) => {
+      vi.stubGlobal('fetch', async () => Response.json({ '@odata.count': count, value: [] }));
+      mockService.getIndicatorDimensions.mockResolvedValue(new Map());
+      mockService.listIndicators.mockResolvedValue({
+        indicators: [{ indicatorCode: 'u5mr', indicatorName: 'Under-five mortality' }],
+        total: 1,
+      });
+      const result = await whoIndicatorMetadataResource.handler(
+        { indicatorCode: 'U5MR' },
+        createMockContext(),
+      );
+      expect(whoIndicatorMetadataResource.output!.parse(result)).toMatchObject({
+        indicatorCode: 'u5mr',
+        availability,
+        dimensionsNote: expect.stringContaining(count === 0 ? 'who_search_indicators' : 'unknown'),
+      });
+    },
+  );
 
   it('throws not found for unknown indicator code', async () => {
     mockService.getIndicatorDimensions.mockResolvedValue(new Map());

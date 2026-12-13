@@ -3,6 +3,8 @@
  * @module services/gho/types
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
+
 /** Raw OData indicator entry from GET /Indicator */
 export interface RawIndicator {
   IndicatorCode: string;
@@ -55,7 +57,8 @@ export interface RawDataRow {
   ParentLocationCode?: string | null;
   SpatialDim?: string;
   SpatialDimType?: string;
-  TimeDim?: number;
+  TimeDim?: number | null;
+  TimeDimensionValue?: string | null;
   TimeDimType?: string;
   Value?: string | null;
 }
@@ -93,8 +96,16 @@ export interface IndicatorDimensionEntry {
   dimensionName: string;
 }
 
+/** Availability refers to all observations, independent of dimension coverage or filters. */
+export const availabilitySchema = z
+  .enum(['available', 'empty', 'unknown'])
+  .describe(
+    'Unfiltered observations. available means WHO reports rows, empty means WHO reports zero rows (use who_search_indicators for another code), and unknown means the count could not be verified.',
+  );
+
 /** Indicator identity resolved from the catalog or its dimension listing. */
 export interface IndicatorMetadata extends Indicator {
+  availability: z.infer<typeof availabilitySchema>;
   dimensions: IndicatorDimensionEntry[];
   dimensionsNote?: string;
 }
@@ -120,6 +131,8 @@ export interface DataRow {
   parentLocation?: string;
   /** Code of the parent WHO region; absent alongside `parentLocation`. */
   parentLocationCode?: string;
+  /** WHO's time label when it carries information beyond the reporting year. */
+  period?: string;
   spatialDim?: string;
   spatialDimType?: string;
   year?: number;
@@ -137,6 +150,8 @@ export interface DataQueryParams {
   incomeGroupCodes?: string[];
   indicatorCode: string;
   limit: number;
+  /** Value rankings exclude nulls upstream so counts and offsets refer to numeric rows. */
+  numericOnly?: boolean;
   /** Zero-based row offset, sent as `$skip`. */
   offset: number;
   /**

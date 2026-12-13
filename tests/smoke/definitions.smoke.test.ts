@@ -154,8 +154,8 @@ describe('tool definitions', () => {
 
   it('rejects inputs that violate the declared constraints', () => {
     expect(whoSearchIndicators.input.safeParse({ query: '' }).success).toBe(false);
-    expect(whoSearchIndicators.input.safeParse({ query: 'x', limit: 101 }).success).toBe(true);
-    expect(whoListDimensionValues.input.safeParse({ dimension: 'SEX', limit: 501 }).success).toBe(
+    expect(whoSearchIndicators.input.safeParse({ query: 'x', limit: 1001 }).success).toBe(true);
+    expect(whoListDimensionValues.input.safeParse({ dimension: 'SEX', limit: 1001 }).success).toBe(
       true,
     );
     expect(whoQueryIndicatorData.input.safeParse({ indicator_code: '' }).success).toBe(false);
@@ -235,7 +235,7 @@ describe('resource definitions', () => {
     expect(
       whoDimensionValuesPageResource.params!.safeParse({
         dimensionCode: 'COUNTRY',
-        limit: '501',
+        limit: '1001',
         offset: '0',
       }).success,
     ).toBe(true);

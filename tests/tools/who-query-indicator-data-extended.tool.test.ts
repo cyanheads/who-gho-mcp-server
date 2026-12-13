@@ -139,7 +139,7 @@ describe('whoQueryIndicatorData — input validation', () => {
 
   it('rejects an unknown sort mode and defaults to year_desc', () => {
     expect(() =>
-      whoQueryIndicatorData.input.parse({ indicator_code: 'CODE', sort: 'value_desc' }),
+      whoQueryIndicatorData.input.parse({ indicator_code: 'CODE', sort: 'value_random' }),
     ).toThrow();
     expect(whoQueryIndicatorData.input.parse({ indicator_code: 'CODE' }).sort).toBe('year_desc');
   });

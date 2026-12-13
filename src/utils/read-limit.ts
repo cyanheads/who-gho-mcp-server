@@ -6,6 +6,15 @@ import { type Context, z } from '@cyanheads/mcp-ts-core';
 import { createCounter } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 
+/** GHO rejects OData $top above this value on catalog, dimension and data reads. */
+export const MAX_PAGE_SIZE = 1000;
+
+/** Suggest a larger page only when the applied limit leaves room for one. */
+export function pageGuidance(nextOffset: number, limit: number, alternative: string): string {
+  const increase = limit < MAX_PAGE_SIZE ? `, raise the limit (max ${MAX_PAGE_SIZE}),` : '';
+  return `Request offset ${nextOffset} for the next page${increase} or ${alternative}.`;
+}
+
 const clamps = createCounter(
   'gho.read_limit.clamps',
   'Read requests limited to a processing ceiling',

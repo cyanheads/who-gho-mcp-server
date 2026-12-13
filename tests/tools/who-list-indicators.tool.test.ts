@@ -70,15 +70,15 @@ describe('whoListIndicators — current paging surface', () => {
   });
 
   it('carries the clamp notice alone on a clamped final page', async () => {
-    const { result, structured, text } = await listPage({ limit: 501, offset: 3000 }, 92, 3092);
+    const { result, structured, text } = await listPage({ limit: 1001, offset: 3000 }, 92, 3092);
     expect(result.isError).toBeFalsy();
     expect(mockService.listIndicators).toHaveBeenCalledWith(
-      { limit: 500, offset: 3000 },
+      { limit: 1000, offset: 3000 },
       expect.anything(),
     );
     expect(structured.hasMore).toBe(false);
-    expect(structured.notice).toBe('Requested limit 501; applied limit 500.');
-    expect(text).toContain('Requested limit 501; applied limit 500.');
+    expect(structured.notice).toBe('Requested limit 1001; applied limit 1000.');
+    expect(text).toContain('Requested limit 1001; applied limit 1000.');
   });
 });
 
@@ -88,12 +88,12 @@ describe('whoListIndicators — offset, nextOffset, and paging notices (#42)', (
   });
 
   const MORE_DEFAULT =
-    'Showing 50 of 3092 indicators (offset 0). Request offset 50 for the next page, raise the limit (max 500), or use who_search_indicators to narrow by keyword.';
+    'Showing 50 of 3092 indicators (offset 0). Request offset 50 for the next page, raise the limit (max 1000), or use who_search_indicators to narrow by keyword.';
   const MORE_CLAMPED =
-    'Showing 500 of 3092 indicators (offset 0). Request offset 500 for the next page, raise the limit (max 500), or use who_search_indicators to narrow by keyword.';
+    'Showing 1000 of 3092 indicators (offset 0). Request offset 1000 for the next page or use who_search_indicators to narrow by keyword.';
   const PAST_99999 =
     'Offset 99999 is at or beyond the 3092 indicators in the catalog; the last reachable offset is 3091.';
-  const CLAMP = 'Requested limit 501; applied limit 500.';
+  const CLAMP = 'Requested limit 1001; applied limit 1000.';
 
   it.each([
     {
@@ -113,7 +113,7 @@ describe('whoListIndicators — offset, nextOffset, and paging notices (#42)', (
       offset: 30,
       nextOffset: 40,
       notice:
-        'Showing 10 of 100 indicators (offset 30). Request offset 40 for the next page, raise the limit (max 500), or use who_search_indicators to narrow by keyword.',
+        'Showing 10 of 100 indicators (offset 30). Request offset 40 for the next page, raise the limit (max 1000), or use who_search_indicators to narrow by keyword.',
     },
     { name: 'final partial page', input: { offset: 3050 }, n: 42, total: 3092, offset: 3050 },
     {
@@ -137,16 +137,16 @@ describe('whoListIndicators — offset, nextOffset, and paging notices (#42)', (
     { name: 'zero-total page at an offset', input: { offset: 5 }, n: 0, total: 0, offset: 5 },
     {
       name: 'clamped middle page',
-      input: { limit: 501 },
-      n: 500,
+      input: { limit: 1001 },
+      n: 1000,
       total: 3092,
       offset: 0,
-      nextOffset: 500,
+      nextOffset: 1000,
       notice: `${CLAMP} ${MORE_CLAMPED}`,
     },
     {
       name: 'clamped past-the-end page',
-      input: { limit: 501, offset: 99999 },
+      input: { limit: 1001, offset: 99999 },
       n: 0,
       total: 3092,
       offset: 99999,
@@ -154,7 +154,7 @@ describe('whoListIndicators — offset, nextOffset, and paging notices (#42)', (
     },
     {
       name: 'clamped final page',
-      input: { limit: 501, offset: 3000 },
+      input: { limit: 1001, offset: 3000 },
       n: 92,
       total: 3092,
       offset: 3000,
@@ -162,7 +162,7 @@ describe('whoListIndicators — offset, nextOffset, and paging notices (#42)', (
     },
     {
       name: 'clamped zero-total page',
-      input: { limit: 501 },
+      input: { limit: 1001 },
       n: 0,
       total: 0,
       offset: 0,
