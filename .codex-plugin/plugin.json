@@ -1,7 +1,7 @@
 {
   "name": "who-gho-mcp-server",
   "version": "0.4.1",
-  "description": "Query WHO Global Health Observatory data — 3,102 indicators across 194 member states with country, region, year, and sex filters via MCP. STDIO or Streamable HTTP.",
+  "description": "Query WHO Global Health Observatory data — over 3,000 indicators across 194 member states with country, region, year, and sex filters via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -14,8 +14,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "who-gho-mcp-server",
-    "shortDescription": "Query WHO Global Health Observatory data — 3,102 indicators across 194 member states with country, region, year, and sex filters.",
-    "longDescription": "WHO Global Health Observatory MCP server providing access to 3,102 health indicators across 194 WHO member states. Supports WHO country codes including historical codes, WHO regions, World Bank income groups, year ranges, sex, and positional dimension 1/2/3 filters. Primary workflow: search indicators → get metadata → query data.",
+    "shortDescription": "Query WHO Global Health Observatory data — over 3,000 indicators across 194 member states with country, region, year, and sex filters.",
+    "longDescription": "Query over 3,000 WHO Global Health Observatory indicators across 194 member states. Search the catalog, check data availability and inspect dimension types. Filter observations by WHO country code or label, aggregate geography, period, sex, data source and up to three positional dimensions. Rank numeric observations or browse by year.",
     "developerName": "cyanheads",
     "category": "data",
     "capabilities": ["Read"],
