@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/who-gho-mcp-server",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "mcpName": "io.github.cyanheads/who-gho-mcp-server",
   "description": "Query WHO Global Health Observatory data — over 3,000 indicators across 194 member states with country, region, year, and sex filters via MCP. STDIO or Streamable HTTP.",
   "type": "module",

@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-13 · ⚠️ Breaking
+
+WHO queries match overlapping periods, rank numeric observations and accept exact country labels. Replace two-letter country codes before upgrading.
+
 ## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-11-14
 
 who_query_indicator_data adds data_source, spatial_type and spatial_codes filters and returns 25 rows by default; who_list_indicators reports offset, nextOffset and a paging notice; dimension value filters document the full prefixed codes.
