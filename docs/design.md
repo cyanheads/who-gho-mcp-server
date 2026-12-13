@@ -6,18 +6,18 @@
 
 | Name | Description | Key Inputs | Annotations |
 |:-----|:------------|:-----------|:------------|
-| `who_search_indicators` | Search the 3,102-indicator catalog by independently matched words in indicator names, with exact-code fallback when names have no matches. | `query`, `limit`, `offset` | `readOnlyHint: true` |
+| `who_search_indicators` | Search the indicator catalog by independently matched words in indicator names, with exact-code fallback when names have no matches. | `query`, `limit`, `offset` | `readOnlyHint: true` |
 | `who_list_indicators` | List indicators with optional pagination. Use for browsing when you don't have a keyword, or to page through the full catalog. | `limit`, `offset` | `readOnlyHint: true` |
-| `who_get_indicator_metadata` | Resolve canonical names and dimension types; types do not identify positional slots. Process 10 entries per call with continuation. | `indicator_codes` | `readOnlyHint: true` |
-| `who_query_indicator_data` | Query one indicator with spatial, temporal, sex, and positional dimension filters. Return observations with sparse coordinates and uncertainty bounds preserved. | `indicator_code`, spatial codes, `spatial_type`, `spatial_codes`, years, `sex`, `dim1_value`, `dim2_value`, `dim3_value`, `data_source`, `limit`, `offset` | `readOnlyHint: true` |
-| `who_list_dimension_values` | List valid codes and labels for a dimension type (COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, AGEGROUP, etc.). Use to discover valid filter values before calling `who_query_indicator_data`. | `dimension` | `readOnlyHint: true` |
+| `who_get_indicator_metadata` | Resolve canonical names, observation availability and dimension types. Inspect rows for dimension positions. Process 10 entries per call with continuation. | `indicator_codes` | `readOnlyHint: true` |
+| `who_query_indicator_data` | Query one indicator with spatial, temporal, sex, and positional dimension filters. Return observations with sparse coordinates and uncertainty bounds preserved. | `indicator_code`, spatial codes, `spatial_type`, `spatial_codes`, years, `sex`, `dim1_value`, `dim2_value`, `dim3_value`, `data_source`, `sort`, `limit`, `offset` | `readOnlyHint: true` |
+| `who_list_dimension_values` | List valid codes and labels for a dimension type (COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, AGEGROUP, etc.). Use to discover valid filter values before calling `who_query_indicator_data`. | `dimension`, `parent_code`, `limit`, `offset` | `readOnlyHint: true` |
 | `who_list_dimensions` | List all dimension type codes and titles available in the GHO API. Use to discover valid dimension codes for `who_list_dimension_values`. | _(none)_ | `readOnlyHint: true` |
 
 ### Resources
 
 | URI Template | Description | Pagination |
 |:-------------|:------------|:-----------|
-| `who://indicator/{indicatorCode}/metadata` | Metadata for a single indicator: full name and supported dimensions. | No |
+| `who://indicator/{indicatorCode}/metadata` | Full name, observation availability and supported dimensions for one indicator. | No |
 | `who://dimension/{dimensionCode}/values` | First 100 valid values for a dimension type. | First page |
 | `who://dimension/{dimensionCode}/values{?limit,offset}` | An explicit dimension-values page. | Yes |
 | `who://dimension/{dimensionCode}/values{?limit,offset,parentCode}` | A page narrowed to one parent. | Yes |
@@ -37,7 +37,7 @@ None. This server is purely data-oriented — no recurring interaction patterns 
 
 ## Overview
 
-Read-only MCP server exposing the WHO Global Health Observatory (GHO) API. Gives agents structured access to 3,102 global health indicators covering 194 WHO member states: life expectancy, disease prevalence, immunization coverage, nutrition, mortality, health systems capacity, and SDG health targets.
+Read-only MCP server exposing the WHO Global Health Observatory (GHO) API. Gives agents structured access to over 3,000 global health indicators covering 194 WHO member states: life expectancy, disease prevalence, immunization coverage, nutrition, mortality, health systems capacity, and SDG health targets.
 
 Primary use case is the find-then-query workflow: search/browse indicators → get metadata to understand available dimensions → query data with country/year/sex filters. Complements CDC (US-only) by providing the global view.
 
@@ -47,7 +47,7 @@ Primary use case is the find-then-query workflow: search/browse indicators → g
 
 - Read-only. No authentication required.
 - Covers the GHO OData API at `https://ghoapi.azureedge.net/api/`
-- 3,102 indicators; discovery (keyword search + browsing) is essential
+- Search and browsing cover over 3,000 indicators. Read `totalCount` for the current catalog size.
 - Data rows have: `SpatialDim` (country/region code), `TimeDim` (year), `Dim1`/`Dim2`/`Dim3` (dimensions like SEX, AGEGROUP), `NumericValue`, `Low`/`High` (uncertainty interval), `Value` (formatted string), `Comments`
 - Key spatial filter types: `COUNTRY` (WHO country codes, including historical entries), `REGION` (WHO regions: AFR, AMR, EMR, EUR, SEAR, WPR), `WORLDBANKINCOMEGROUP` (WB_HI, WB_LMI, WB_LI, WB_UMI, WB_MI), `GLOBAL`
 - Key cross-dimension: SEX (SEX_BTSX, SEX_FMLE, SEX_MLE), AGEGROUP, WORLDBANKINCOMEGROUP
@@ -76,7 +76,7 @@ Primary use case is the find-then-query workflow: search/browse indicators → g
 |:--------|:---------|:------------|
 | `GHO_BASE_URL` | No | Override the GHO API base URL. Defaults to `https://ghoapi.azureedge.net/api/`. |
 | `GHO_REQUEST_TIMEOUT_MS` | No | Service-operation deadline covering attempts, body reads, retries, and backoff. Default `30000` milliseconds. |
-| `GHO_CLAMP_LIMITS` | No | Default `true`: clamp oversized positive integer pages with notices and process metadata in 10-code batches with continuation. `false` restores advertised maxima and oversized-input rejection. |
+| `GHO_CLAMP_LIMITS` | No | With the default `true`, page limits above 1,000 clamp with a notice, including both paged dimension resources. Metadata processes 10 codes with continuation. Set `false` to advertise and enforce the maxima. |
 
 No API key needed. No auth config needed.
 
@@ -89,7 +89,7 @@ No API key needed. No auth config needed.
 3. `who_list_dimensions` — simplest, pure GET on `/DIMENSION`
 4. `who_list_dimension_values` — GET on `/DIMENSION/{code}/DimensionValues`
 5. `who_search_indicators` / `who_list_indicators` — GET on `/Indicator` with OData filter/skip
-6. `who_get_indicator_metadata` — batch IndicatorDimension lookup
+6. `who_get_indicator_metadata` — catalog, dimension and observation-count lookups
 7. `who_query_indicator_data` — the main data tool, builds OData $filter from inputs
 8. Resources (`who://indicator/…` and `who://dimension/…`)
 
@@ -103,7 +103,7 @@ The GHO OData API has a clear three-layer model:
 
 | Layer | Endpoint | Notes |
 |:------|:---------|:------|
-| **Indicator catalog** | `GET /Indicator` | 3,102 rows; fields: `IndicatorCode`, `IndicatorName`, `Language`. Supports `$filter=contains(IndicatorName,'...')`, `$top`, `$skip`, `$count`. |
+| **Indicator catalog** | `GET /Indicator` | Returns `IndicatorCode`, `IndicatorName`, `Language`. Supports `$filter=contains(IndicatorName,'...')`, `$top`, `$skip`, `$count`. |
 | **Dimension catalog** | `GET /DIMENSION` | List of all dimension type codes and titles (`Code`, `Title`). No nav property on this endpoint — use the separate DimensionValues endpoint. |
 | **Dimension values** | `GET /DIMENSION/{code}/DimensionValues` | Valid values for one dimension type. Fields: `Code`, `Title`, `ParentDimension`, `Dimension`, `ParentCode`, `ParentTitle`. Invalid dimension code returns HTTP 200 with empty `value` array. |
 | **Indicator data** | `GET /{IndicatorCode}` | Each indicator is its own OData entity set. Full row schema: see below. Supports all OData query options. |
@@ -118,7 +118,7 @@ The GHO OData API has a clear three-layer model:
 | `SpatialDimType` | string | `COUNTRY`, `REGION`, `WORLDBANKINCOMEGROUP`, `GLOBAL`, `UNREGION`, `UNSDGREGION`, `WORLDBANKREGION`, `GBDREGION`, `UNICEFREGION`, `MGHEREG`, etc. |
 | `SpatialDim` | string | e.g. `JPN`, `AFR`, `WB_HI`, `"30"` (numeric string for UNREGION) |
 | `TimeDimType` | string | `YEAR` |
-| `TimeDim` | int | e.g. `2021` |
+| `TimeDim` | int? | WHO reference year, which can be the end of a multi-year period |
 | `ParentLocationCode` | string? | WHO region code when `SpatialDimType=COUNTRY` |
 | `ParentLocation` | string? | WHO region name |
 | `Dim1Type` / `Dim1` | string? | First cross-cutting dimension type + value. SEX is consistently `Dim1Type` when present (e.g. `SEX` / `SEX_BTSX`). |
@@ -130,8 +130,8 @@ The GHO OData API has a clear three-layer model:
 | `Value` | string? | Formatted display value, e.g. `"84.5 [84.5-84.5]"` |
 | `Comments` | string? | Data source notes |
 | `Date` | datetime | Record timestamp; not selected or exposed by the tools, and not a documented data-currency signal |
-| `TimeDimensionValue` | string | Year as string, e.g. `"2021"` (redundant with `TimeDim` but present in full response) |
-| `TimeDimensionBegin` / `TimeDimensionEnd` | datetime | ISO 8601 year boundary datetimes (present in full response, not needed in $select) |
+| `TimeDimensionValue` | string? | Published label, e.g. `"2010-2017"`. Exposed as `period` when distinct from `year`. |
+| `TimeDimensionBegin` / `TimeDimensionEnd` | datetime? | Used in the overlap filter. Keep WHO’s calendar year when a timestamp includes a time zone. |
 
 ---
 
@@ -163,9 +163,11 @@ The GHO OData API has a clear three-layer model:
 
 | # | Call | Purpose |
 |:--|:-----|:--------|
-| 1 | `GET /{indicatorCode}?$filter=...&$select=...&$orderby=...&$top=...` | Fetch data rows filtered by country/region/year/sex/income group |
+| 1 | `GET /DIMENSION/COUNTRY/DimensionValues` | Resolve country labels when present. Code-only queries skip this step. |
+| 2 | `GET /{indicatorCode}?$filter=...&$select=...&$orderby=...&$top=...&$skip=...&$count=true` | Filter, order and page observations. |
+| 3 | `GET /{indicatorCode}?$top=0&$count=true` | On a filtered zero, check whether the indicator itself is empty. Reuse an unfiltered count when available. |
 
-The tool builds one OData request. No multi-step orchestration needed — OData's $filter handles all the composition. The `SpatialDimType` filter is the key lever: pass `COUNTRY` + `SpatialDim in ('JPN','USA')` for specific countries; pass `WORLDBANKINCOMEGROUP` + `SpatialDim in ('WB_HI')` for income groups; pass any other `SpatialDimType` (`GLOBAL`, `WORLDBANKREGION`, ...) through `spatial_type`; omit spatial filters to get all geographies (may be large).
+The observation request combines filters in OData so totals and offsets refer to the same selection. Use `COUNTRY` with `SpatialDim in ('JPN','USA')` for specific countries or `WORLDBANKINCOMEGROUP` with `SpatialDim in ('WB_HI')` for an income group. Other geography types use `spatial_type`. Omitting spatial filters includes all geographies.
 
 ---
 
@@ -176,7 +178,7 @@ The tool builds one OData request. No multi-step orchestration needed — OData'
 ```
 input:
   query: string — words matched independently in indicator names, with exact-code fallback
-  limit: number (default 20, max 100) — max results to return
+  limit: number (default 20, max 1000) — max results to return
   offset: number (default 0)
 output:
   indicators: Array<{ indicatorCode: string, indicatorName: string }>
@@ -193,7 +195,7 @@ annotations: readOnlyHint: true, openWorldHint: false
 
 ```
 input:
-  limit: number (default 50, max 500)
+  limit: number (default 50, max 1000)
   offset: number (default 0)
 output:
   indicators: Array<{ indicatorCode: string, indicatorName: string }>
@@ -215,6 +217,8 @@ output:
   indicators: Array<{
     indicatorCode: string,
     indicatorName: string,
+    availability: "available" | "empty" | "unknown",
+    dimensionsNote: string?,
     dimensions: Array<{ dimension: string, dimensionName: string }>
     — dimension maps to IndicatorDimension.Dimension (e.g. "COUNTRY", "SEX")
     — dimensionName maps to IndicatorDimension.DimensionName (e.g. "Country", "Sex")
@@ -228,12 +232,14 @@ annotations: readOnlyHint: true, openWorldHint: false
 
 Catalog identity and dimension metadata are resolved separately. A catalog match supplies the canonical code and name, including when requested with different casing. A code with dimension rows alone retains its code as the fallback name. Only a code with neither signal enters `notFound`; an empty dimension listing on a valid code carries `dimensionsNote`. `PUBLISHSTATE` is excluded because it is not a caller-filterable data dimension.
 
+Observation counts are independent of the dimension table. Check each distinct resolved catalog code once per processed batch, even when dimensions are listed. A positive unfiltered count establishes `available` and an explicit zero establishes `empty`. Missing counts, failed checks and dimension-only identities leave availability `unknown`. The metadata resource uses the same check.
+
 ### `who_query_indicator_data`
 
 ```
 input:
   indicator_code: string — e.g. "WHOSIS_000001"
-  country_codes: string[]? — WHO country codes e.g. ["JPN","USA"], including historical codes
+  country_codes: string[]? — WHO codes including historical codes, or exact COUNTRY labels, e.g. ["JPN","Kenya"]
   region_codes: string[]? — WHO region codes e.g. ["AFR","EUR"]
   income_group_codes: string[]? — World Bank codes e.g. ["WB_HI","WB_LMI"]
   spatial_type: string? — any SpatialDimType rows carry, e.g. "GLOBAL", "WORLDBANKREGION"; alone returns every row of that type
@@ -248,7 +254,7 @@ input:
   include_uncertainty: boolean (default true) — whether to include Low/High bounds in output
   limit: number (default 25, max 1000)
   offset: number (default 0) — zero-based row offset; at or beyond totalRows returns an empty page
-  sort: enum (default "year_desc") — "year_desc" | "year_asc"; ties broken by spatial code, dimension, then row id
+  sort: enum (default "year_desc") — "year_desc" | "year_asc" | "value_desc" | "value_asc"
 output:
   rows: Array<{
     indicatorCode: string,
@@ -257,6 +263,7 @@ output:
     parentLocation: string?,      -- ParentLocation: parent WHO region name, absent on region/aggregate rows
     parentLocationCode: string?,  -- ParentLocationCode: parent WHO region code, chainable to region_codes
     year: number?,
+    period: string?,
     dim1Type: string?,
     dim1: string?,
     dim2Type: string?,   -- Dim2 type when present (e.g. AGEGROUP, ENVCAUSE)
@@ -272,17 +279,21 @@ output:
     comments: string?
   }>
   appliedFilters: { indicatorCode, spatialFilter?, yearRange?, sex?, dim1Value?, dim2Value?, dim3Value?, dataSource?, ordering }
-  totalRows: number  -- $count from OData
-  totalCount: number  -- alias of totalRows
+  totalRows: number?  -- present for a consistent OData count
+  totalCount: number?  -- alias of totalRows
   truncated: boolean?  -- true when rows remain after this page
   offset: number  -- offset this page started at
-  hasMore: boolean
-  pageInfo: string  -- "offset {offset}, showing {returned} of {totalRows}"
+  hasMore: boolean?
+  pageInfo: string  -- page position, with an unknown total called out explicitly
   nextOffset: number?  -- continuation offset
   notice: string?  -- composed filter, limit, and pagination guidance
 errors:
-  - indicator_not_found: NotFound — 404 on /{indicatorCode}
-  - no_data: NotFound — valid indicator, empty result for given filters
+  - indicator_not_found: NotFound — 404 on /{indicatorCode} within the WHO query length limit
+  - query_too_long: ValidationError — 404 with a query string over 2,048 bytes
+  - indicator_empty: NotFound — an unfiltered count confirmed zero published observations
+  - unresolved_country: ValidationError — no supplied label resolved to a unique WHO country
+  - country_lookup_unavailable: ServiceUnavailable — the COUNTRY lookup was incomplete and no direct codes were supplied
+  - no_data: NotFound — no rows for this selection and no confirmed global zero
   - ambiguous_spatial_filter: ValidationError — when more than one of country_codes, region_codes, income_group_codes, spatial_type are provided (SpatialDimType can only be one per request)
   - spatial_codes_without_type: ValidationError — spatial_codes provided without spatial_type
   - invalid_year_range: ValidationError — year_from is greater than year_to
@@ -291,11 +302,19 @@ errors:
 annotations: readOnlyHint: true, openWorldHint: false
 ```
 
-**Spatial filter design note:** OData data rows are stamped with exactly one `SpatialDimType`. A filter combining `SpatialDimType eq 'COUNTRY' and SpatialDim in ('JPN')` works correctly (verified). If more than one of `country_codes`, `region_codes`, `income_group_codes`, `spatial_type` are provided, the tool errors with a clear message rather than silently dropping one spatial type. If only `country_codes` are provided, `SpatialDimType eq 'COUNTRY' and SpatialDim in (...)` is used. If only `region_codes`, `SpatialDimType eq 'REGION' and SpatialDim in (...)`. If only `income_group_codes`, `SpatialDimType eq 'WORLDBANKINCOMEGROUP' and SpatialDim in (...)`. If only `spatial_type`, `SpatialDimType eq '<type>'` (every row of that type); adding `spatial_codes` appends `SpatialDim in (...)`. Both values pass through unvalidated. If none are provided, no spatial filter is applied (returns all geographies including UNREGION, UNSDGREGION rows — can be large, capped by `limit`).
+**Long queries.** WHO returns 404 for queries over 2,048 bytes even on valid indicators. Use literal commas to shorten long queries, then omit `$select` only if needed. This preserves the filters, order and page in one request. Still send larger queries because mirrors may accept them.
+
+**Geography.** Each observation has one `SpatialDimType`. Reject multiple spatial selectors. The country, region and income-group selectors pair a fixed type with a `SpatialDim in (...)` predicate. `spatial_type` accepts other published types, optionally narrowed with `spatial_codes`. Omitting all selectors includes every geography type.
+
+`country_codes` accepts WHO codes and unique COUNTRY labels. Reject two-letter ASCII codes before contacting WHO, even in mixed lists. Compare trimmed labels case-insensitively, preserving accents and punctuation. Use resolved codes in filters and coverage checks. Only a complete first page can establish that a requested code has no matching rows. If a label is ambiguous or the vocabulary cannot be read completely, keep usable entries and disclose skipped labels. The lookup shares the observation deadline.
 
 Note: filtering by `SpatialDim in (...)` without a `SpatialDimType` filter works at the API level and returns all rows matching those spatial dim codes regardless of type. This is not exposed as a parameter — `spatial_codes` requires `spatial_type` so one result set never mixes heterogeneous geographies.
 
-**Year filter:** `TimeDim ge {year_from} and TimeDim le {year_to}` appended when provided.
+**Period overlap.** Apply `year(TimeDimensionEnd) ge year_from` and `year(TimeDimensionBegin) le year_to` independently for the supplied bounds. Each predicate falls back to `TimeDim` only when its own boundary is null. Group the alternatives before combining filters. A 2012–2014 search therefore includes 2010–2017 observations even when `year` is 2017.
+
+**Ranking.** Year sorts order by `TimeDim`, then `SpatialDim`, `Dim1` and `Id`. Value sorts require `NumericValue ne null` before counting or paging, then order by `NumericValue`, `SpatialDim` and `Id`. Zero remains eligible. `Id` breaks ties across pages. Ranking applies to individual observations, so constrain the period, geography type, strata and source for comparable results.
+
+**Incomplete counts.** When a nonempty page has no reliable count, return the observations with an unknown total in `pageInfo` and suggest a continuation offset in `notice`. Omit `totalRows`, `totalCount`, `hasMore`, `truncated` and `nextOffset`. Without a reliable total the server cannot establish complete coverage.
 
 **Cross-cutting filters:** `sex` adds `Dim1Type eq 'SEX' and Dim1 eq '{sex}'` and takes precedence over `dim1_value`. Positional values add escaped equality predicates on Dim1, Dim2, or Dim3, and `data_source` adds `DataSourceDim eq '{code}'` after them. Discover positions from observation type/value pairs: metadata alone does not identify a slot. Empty values are ignored with a notice, and applied-filter echoes include only predicates actually used.
 
@@ -304,7 +323,9 @@ Note: filtering by `SpatialDim in (...)` without a `SpatialDimType` filter works
 ```
 input:
   dimension: string — dimension code, e.g. "COUNTRY", "REGION", "SEX", "WORLDBANKINCOMEGROUP", "AGEGROUP"
-    .describe: 'Dimension type code. Use who_list_dimensions to discover all available codes. Common values: COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, AGEGROUP.'
+  parent_code: string? — restrict values to this parent
+  limit: number (default 100, max 1000)
+  offset: number (default 0)
 output:
   values: Array<{
     code: string,       — maps to DimensionValue.Code
@@ -423,7 +444,7 @@ https://ghoapi.azureedge.net/api/
 - **Indicator codes are opaque.** Codes like `WHOSIS_000001` or `NCD_CCS_DiabetesTest` don't self-describe their domain. Agents must search by name.
 - **Cross-spatial queries require multiple calls.** Comparing a specific country to its WHO region aggregate requires two separate `who_query_indicator_data` calls.
 - **No dedicated subnational filter.** Spatial filter parameters select country, WHO region, or World Bank income-group codes; the tools do not expose a dedicated subnational selector.
-- **Data currency varies by indicator.** Observation years describe the data period. The upstream `Date` field is not selected or exposed by the tools, so these responses cannot establish the last update timestamp.
+- **Data currency varies by indicator.** Use the published `period` where present. A reference year alone cannot establish survey dates. The tools omit the record timestamp (`Date`), so they cannot establish when WHO last updated a row.
 - **Empty body on 404.** When `GET /{IndicatorCode}` returns 404, the response body is empty. The service layer must detect the HTTP status rather than trying to parse a structured error.
 
 ---

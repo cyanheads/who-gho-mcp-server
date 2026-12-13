@@ -1,19 +1,19 @@
 <div align="center">
   <h1>@cyanheads/who-gho-mcp-server</h1>
-  <p><b>Query WHO Global Health Observatory data — 3,102 indicators across 194 member states with country, region, year, and sex filters via MCP. STDIO or Streamable HTTP.</b>
+  <p><b>Query WHO Global Health Observatory data — over 3,000 indicators across 194 member states with country, region, year, and sex filters via MCP. STDIO or Streamable HTTP.</b>
   <div>6 Tools • 4 Data Resources • 1 Skill</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.4.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/who-gho-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/who-gho-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/who-gho-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.4.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/who-gho-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/who-gho-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/who-gho-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/who-gho-mcp-server/releases/latest/download/who-gho-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=who-gho-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvd2hvLWdoby1tY3Atc2VydmVyIl19) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22who-gho-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fwho-gho-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/who-gho-mcp-server/releases/latest/download/who-gho-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22who-gho-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fwho-gho-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -25,7 +25,7 @@
 
 ## Overview
 
-Global health statistics from the WHO Global Health Observatory: 3,102 indicators across 194 member states. Search indicators and query data by country, region, income group, sex, and year.
+Search over 3,000 indicators from the WHO Global Health Observatory. Check whether WHO publishes observations for an indicator, compare countries or regions over a common period, and rank numeric observations.
 
 ### Tools
 
@@ -33,16 +33,16 @@ Global health statistics from the WHO Global Health Observatory: 3,102 indicator
 |:---|:---|
 | `who_search_indicators` | Search the GHO indicator catalog by keyword in indicator names |
 | `who_list_indicators` | Browse the full indicator catalog with pagination |
-| `who_get_indicator_metadata` | Fetch indicator names and dimension types, processing 10 codes per call with continuation for larger batches |
+| `who_get_indicator_metadata` | Fetch indicator names, data availability and dimension types, processing 10 codes per call with continuation for larger batches |
 | `who_list_dimensions` | List all dimension type codes available in the GHO API |
 | `who_list_dimension_values` | List valid codes and labels for a dimension type (COUNTRY, REGION, SEX, etc.) |
-| `who_query_indicator_data` | Query data rows for an indicator with spatial, temporal, and dimension filters |
+| `who_query_indicator_data` | Filter one indicator by geography, period, source and dimensions, then sort by year or numeric value |
 
 ### Resources
 
 | Resource | Description |
 |:---|:---|
-| `who://indicator/{indicatorCode}/metadata` | Indicator name and supported filter dimensions for a single code |
+| `who://indicator/{indicatorCode}/metadata` | Name, data availability and supported filter dimensions for a single indicator |
 | `who://dimension/{dimensionCode}/values` | First 100 values for a dimension type |
 | `who://dimension/{dimensionCode}/values{?limit,offset}` | One explicit page of a dimension type's values |
 | `who://dimension/{dimensionCode}/values{?limit,offset,parentCode}` | One explicit page, narrowed to a parent code |
@@ -59,15 +59,15 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 - Each whitespace-separated word must match a substring in the indicator name, in any order; no stemming or fuzzy expansion. If names have no matches, an exact indicator-code lookup is attempted.
 - Returns indicator codes and display names for use with `who_query_indicator_data`
-- Offset-based pagination (`offset`, default 0) with `limit` default 20, max 100; reports `totalCount`, `hasMore`, `pageInfo`, `nextOffset`
+- Offset-based pagination (`offset`, default 0) with `limit` default 20, max 1,000. Reports `totalCount`, `hasMore`, `pageInfo`, `nextOffset`
 - An offset at or beyond `totalCount` returns an empty page; a `no_results` error is raised only when nothing matches at all
 
 ---
 
 ### `who_list_indicators` <sub>tool</sub>
 
-- No keyword required — browse the 3,102-indicator catalog
-- Offset-based pagination via `limit` (default 50, max 500) and `offset`
+- No keyword required — browse the full indicator catalog
+- Offset-based pagination via `limit` (default 50, max 1,000) and `offset`
 - Returns `totalCount`, `hasMore`, `pageInfo`, `offset`, and `nextOffset` (when more remain), plus a `notice` when more remain, the limit was clamped, or the offset is past the end
 - An offset at or beyond `totalCount` returns an empty page with a notice naming the last reachable offset
 
@@ -77,7 +77,8 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 - Accepts up to 1,000 indicator codes and processes the first 10 in parallel; submit returned `unprocessedCodes` next. With `GHO_CLAMP_LIMITS=false`, batches over 10 are rejected.
 - Returns the full indicator name and supported dimension types (e.g. `COUNTRY`, `SEX`, `REGION`, `AGEGROUP`) for each resolved code
-- Indicators with no dimension listing upstream return `dimensions: []` plus a `dimensionsNote` pointing at a sample data row's dimension type/value pairs. Metadata does not identify dimension positions.
+- `availability` reports `available`, `empty` or `unknown` from the unfiltered observation count. A failed check leaves the metadata intact.
+- When `dimensions` is empty, read `dimensionsNote`. A valid indicator can have observations without a dimension listing. Inspect a sample row to determine dimension positions.
 - Codes resolving to neither a catalog entry nor dimension rows land in `notFound`; the call fails when no processed code resolves and no unprocessed codes remain
 
 ---
@@ -94,7 +95,7 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 - Returns codes and labels for the dimension's values (e.g. the 234 country entries, the 43 WHO region codes), plus optional parent-hierarchy fields (`parentCode`, `parentLabel`, `parentDimension`)
 - `parent_code` narrows hierarchical dimensions — `dimension: "COUNTRY"` with `parent_code: "EUR"` returns the 58 countries in the WHO European Region
-- Deterministic ordering by `Code`; offset-based pagination (`offset`) with `limit` default 100, max 500 — `GHO` (3,103 values) and `DHSMICSGEOREGION` (4,932) need paging
+- Values are ordered by `Code`. Use `offset` and `limit` (default 100, max 1,000) to page through large dimensions such as `DATASOURCE` and `DHSMICSGEOREGION`.
 - A `parent_code` that matches nothing returns an empty page for a known dimension; unknown dimensions fail even with a parent filter
 - An unpaired UTF-16 surrogate in `dimension` fails as a typed `malformed_identifier` validation error
 
@@ -102,18 +103,23 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 ### `who_query_indicator_data` <sub>tool</sub>
 
-- Spatial filters are mutually exclusive per call: `country_codes` (WHO country codes, including historical entries), `region_codes` (WHO aggregate rows), `income_group_codes` (World Bank aggregate rows), or `spatial_type` (any geography type rows carry in `spatialDimType`, e.g. `GLOBAL`, `WORLDBANKREGION`, `GBDREGION`; optionally narrowed with `spatial_codes`, which requires `spatial_type`) — supplying more than one is a validation error
+- Spatial filters are mutually exclusive per call: `country_codes` (WHO codes or exact country labels), `region_codes` (WHO aggregate rows), `income_group_codes` (World Bank aggregate rows), or `spatial_type` (any geography type rows carry in `spatialDimType`, e.g. `GLOBAL`, `WORLDBANKREGION`, `GBDREGION`; optionally narrowed with `spatial_codes`, which requires `spatial_type`) — supplying more than one is a validation error
+- In `country_codes`, use `JPN` for Japan. Two-letter codes such as `JP` reject the whole request, even alongside a valid code. Historical codes such as `ME1` and `SDN736` work. Labels must match one COUNTRY entry after trimming and ignoring case. Preserve punctuation and accents. When a label is ambiguous, missing or unavailable, a mixed request keeps usable entries and reports skipped labels. Check all pages before concluding a country has no rows.
 - `data_source` selects one source on indicators that publish estimates from several surveys for the same country, year, and sex; rows carry `dataSourceDimType` / `dataSourceDim` (full code, e.g. `DATASOURCE_NLIS_312831`, from `who_list_dimension_values` with `dimension="DATASOURCE"`). Composes with any spatial filter
-- `year_from` / `year_to` time range; `sex` (`SEX_BTSX`, `SEX_FMLE`, `SEX_MLE`) applies only when the indicator's first cross-cutting dimension is SEX. `dim1_value`, `dim2_value`, and `dim3_value` select observed positional values as the full prefixed codes returned on rows (`AGEGROUP_YEARS05-14`, `CHILDCAUSE_CH9`; a bare value matches nothing); discover positions from returned type/value pairs, not metadata. `sex` overrides `dim1_value` with a notice.
-- `include_uncertainty` (default true) adds `low`/`high` bounds; `sort` (`year_desc` default or `year_asc`) with a total row ordering so paging never repeats or drops rows
-- Offset-based pagination with `limit` default 25, max 1000; reports `totalRows`, `hasMore`, `pageInfo`, `nextOffset`
-- Typed failure reasons: `indicator_not_found`, `no_data`, `ambiguous_spatial_filter`, `spatial_codes_without_type`, `invalid_year_range`, `invalid_query`, `malformed_identifier`
+- `year_from` and `year_to` select overlapping periods, including the endpoints. A 2012–2014 query can return `period: "2010-2017"` with `year: 2017`. `year` retains WHO’s reference year. `period` appears when WHO supplies a distinct label.
+- `sex` (`SEX_BTSX`, `SEX_FMLE`, `SEX_MLE`) applies only when SEX occupies the first dimension slot. It overrides `dim1_value` with a notice. For `dim1_value`, `dim2_value` and `dim3_value`, inspect the positions on a returned row and use full codes such as `AGEGROUP_YEARS05-14`. A bare value matches nothing.
+- `include_uncertainty` defaults to true and includes `low` and `high` where available.
+- `sort` defaults to `year_desc`. Both year orders (`year_desc`, `year_asc`) include rows without numbers. `value_desc` and `value_asc` rank numeric observations, including zero, before paging. For a country comparison, choose a common period, geography type, sex, age group and source where applicable.
+- Pages default to 25 rows and accept up to 1,000. Read `totalRows`, `hasMore`, `pageInfo` and `nextOffset` to continue in the same order. If WHO omits the count or reports a total smaller than the returned page implies, the rows remain available. `pageInfo` reports an unknown total and the notice suggests the next offset to try.
+- `indicator_empty` means WHO reports zero observations for the indicator. Search for another measure with `who_search_indicators`. For `no_data`, check the selected filters and sort order. A failed count check leaves overall availability unknown.
+- If the tool reports `query_too_long`, retry with fewer codes or shorter filters. For all countries, use `spatial_type: "COUNTRY"` without `country_codes`.
+- Typed failure reasons: `indicator_not_found`, `indicator_empty`, `no_data`, `unresolved_country`, `country_lookup_unavailable`, `ambiguous_spatial_filter`, `spatial_codes_without_type`, `invalid_year_range`, `invalid_query`, `query_too_long`, `malformed_identifier`
 
 ---
 
 ### `who://indicator/{indicatorCode}/metadata` <sub>resource</sub>
 
-- Indicator name and supported filter dimensions as `application/json`
+- Indicator name, supported filter dimensions and observation `availability` as `application/json`
 - `indicatorCode` comes from `who_search_indicators` or `who_list_indicators`
 - Empty `dimensions` carries a `dimensionsNote` when the upstream dimension table lists none for the code, rather than reporting a missing indicator
 - Returns a 404 error only when the code resolves to neither a catalog name nor any dimension rows
@@ -130,7 +136,7 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 ### `who://dimension/{dimensionCode}/values{?limit,offset}` <sub>resource</sub>
 
-- `limit` (1–500) and `offset` must both be present in the URI — the query variables are required, not optional
+- Supply both `limit` (1–1,000) and `offset`. With clamping enabled, larger limits return up to 1,000 values and a notice.
 - Same page fields as the bare URI: `totalCount`, `hasMore`, `nextOffset`, and an optional `notice`
 - An offset at or beyond `totalCount` returns an empty page, not an error
 
@@ -284,12 +290,19 @@ cp .env.example .env
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1` | `in-memory` |
 | `GHO_BASE_URL` | WHO GHO OData API base URL (override for custom/mirrored deployments) | `https://ghoapi.azureedge.net/api/` |
 | `GHO_REQUEST_TIMEOUT_MS` | Service-operation deadline in milliseconds, covering requests, body reads, retries, and backoff | `30000` |
-| `GHO_CLAMP_LIMITS` | Clamp positive integer page limits to 100 for search, 500 for indicator/dimension browsing, and 1,000 for data queries, with a notice. Metadata processes 10 entries and returns continuation. `false` restores advertised maxima and rejection of oversized requests. | `true` |
+| `GHO_CLAMP_LIMITS` | Clamp oversized positive integer page limits to 1,000 with a notice. Metadata processes 10 entries and returns continuation. Set `false` to advertise the maxima and reject oversized requests. | `true` |
 | `OTEL_ENABLED` | Enable OpenTelemetry | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP base URL; traces and metrics export to `/v1/traces` and `/v1/metrics` under it. Log export is opt-in through `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`. | none |
 | `LOG_TOOL_FAILURE_PAYLOADS` | Log each failed tool call's arguments and result (key-name redaction only) | `false` |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 
