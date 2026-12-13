@@ -129,7 +129,7 @@ The GHO OData API has a clear three-layer model:
 | `Low` / `High` | decimal? | Uncertainty interval bounds |
 | `Value` | string? | Formatted display value, e.g. `"84.5 [84.5-84.5]"` |
 | `Comments` | string? | Data source notes |
-| `Date` | datetime | Record timestamp; not selected or exposed by the tools, and not a documented data-currency signal |
+| `Date` | datetime | WHO may return this record timestamp with full rows. The tools omit it from their output. |
 | `TimeDimensionValue` | string? | Published label, e.g. `"2010-2017"`. Exposed as `period` when distinct from `year`. |
 | `TimeDimensionBegin` / `TimeDimensionEnd` | datetime? | Used in the overlap filter. Keep WHO’s calendar year when a timestamp includes a time zone. |
 
@@ -253,7 +253,7 @@ input:
   data_source: string? — full DataSourceDim code (e.g. "DATASOURCE_NLIS_312831"); composes with any spatial filter
   include_uncertainty: boolean (default true) — whether to include Low/High bounds in output
   limit: number (default 25, max 1000)
-  offset: number (default 0) — zero-based row offset; at or beyond totalRows returns an empty page
+  offset: number (default 0) — a zero-based offset at or beyond a positive totalRows returns an empty page
   sort: enum (default "year_desc") — "year_desc" | "year_asc" | "value_desc" | "value_asc"
 output:
   rows: Array<{
@@ -304,11 +304,9 @@ annotations: readOnlyHint: true, openWorldHint: false
 
 **Long queries.** WHO returns 404 for queries over 2,048 bytes even on valid indicators. Use literal commas to shorten long queries, then omit `$select` only if needed. This preserves the filters, order and page in one request. Still send larger queries because mirrors may accept them.
 
-**Geography.** Each observation has one `SpatialDimType`. Reject multiple spatial selectors. The country, region and income-group selectors pair a fixed type with a `SpatialDim in (...)` predicate. `spatial_type` accepts other published types, optionally narrowed with `spatial_codes`. Omitting all selectors includes every geography type.
+**Geography.** Each observation has one `SpatialDimType`. Reject multiple spatial selectors. The country, region and income-group selectors pair a fixed type with a `SpatialDim in (...)` predicate. `spatial_type` accepts other published types. WHO accepts codes across types, but the tool requires `spatial_type` with `spatial_codes` so the codes refer to one geography type. Queries without a spatial filter can mix types.
 
 `country_codes` accepts WHO codes and unique COUNTRY labels. Reject two-letter ASCII codes before contacting WHO, even in mixed lists. Compare trimmed labels case-insensitively, preserving accents and punctuation. Use resolved codes in filters and coverage checks. Only a complete first page can establish that a requested code has no matching rows. If a label is ambiguous or the vocabulary cannot be read completely, keep usable entries and disclose skipped labels. The lookup shares the observation deadline.
-
-Note: filtering by `SpatialDim in (...)` without a `SpatialDimType` filter works at the API level and returns all rows matching those spatial dim codes regardless of type. This is not exposed as a parameter — `spatial_codes` requires `spatial_type` so one result set never mixes heterogeneous geographies.
 
 **Period overlap.** Apply `year(TimeDimensionEnd) ge year_from` and `year(TimeDimensionBegin) le year_to` independently for the supplied bounds. Each predicate falls back to `TimeDim` only when its own boundary is null. Group the alternatives before combining filters. A 2012–2014 search therefore includes 2010–2017 observations even when `year` is 2017.
 
