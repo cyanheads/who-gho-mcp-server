@@ -10,7 +10,7 @@
 | `who_list_indicators` | List indicators with optional pagination. Use for browsing when you don't have a keyword, or to page through the full catalog. | `limit`, `offset` | `readOnlyHint: true` |
 | `who_get_indicator_metadata` | Resolve canonical names, observation availability and dimension types. Inspect rows for dimension positions. Process 10 entries per call with continuation. | `indicator_codes` | `readOnlyHint: true` |
 | `who_query_indicator_data` | Query one indicator with spatial, temporal, sex, and positional dimension filters. Return observations with sparse coordinates and uncertainty bounds preserved. | `indicator_code`, spatial codes, `spatial_type`, `spatial_codes`, years, `sex`, `dim1_value`, `dim2_value`, `dim3_value`, `data_source`, `sort`, `limit`, `offset` | `readOnlyHint: true` |
-| `who_list_dimension_values` | List valid codes and labels for a dimension type (COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, AGEGROUP, etc.). Use to discover valid filter values before calling `who_query_indicator_data`. | `dimension`, `parent_code`, `limit`, `offset` | `readOnlyHint: true` |
+| `who_list_dimension_values` | List valid codes and labels for a dimension type (COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, AGEGROUP, etc.), or resolve specific observation codes with `codes`. Use to discover valid filter values or resolve coded row fields. | `dimension`, `codes`, `parent_code`, `limit`, `offset` | `readOnlyHint: true` |
 | `who_list_dimensions` | List all dimension type codes and titles available in the GHO API. Use to discover valid dimension codes for `who_list_dimension_values`. | _(none)_ | `readOnlyHint: true` |
 
 ### Resources
@@ -53,7 +53,7 @@ Primary use case is the find-then-query workflow: search/browse indicators → g
 - Key cross-dimension: SEX (SEX_BTSX, SEX_FMLE, SEX_MLE), AGEGROUP, WORLDBANKINCOMEGROUP
 - OData $filter supports: `eq`, `in()`, `contains()`, `and`, `or`, `ge`, `le`, `gt`, `lt`
 - OData $select, $orderby, $top, $skip, $count all work
-- Invalid indicator code → HTTP 404 (empty body). Invalid filter value → HTTP 200 with empty `value` array. Invalid dimension code in `/DIMENSION/{code}/DimensionValues` → HTTP 200 with empty `value` array (not a 404).
+- Invalid indicator code → HTTP 404 (empty body). Invalid filter value → HTTP 200 with empty `value` array. Invalid dimension code in `/DIMENSION/{code}/DimensionValues` → HTTP 200 with empty `value` array (not a 404); `GET /DIMENSION/{code}` separates existing empty dimensions like `COUNTY` (HTTP 200) from unknown codes (HTTP 404).
 - Unknown indicator code in `/IndicatorDimension?$filter=IndicatorCode eq '...'` → HTTP 200 with empty `value` array (not a 404). Resolve existence separately against the Indicator catalog; a valid catalog entry can have no dimension listing.
 - `UNREGION`, `UNSDGREGION`, `WORLDBANKREGION`, `GBDREGION`, `UNICEFREGION`, and `MGHEREG` are additional `SpatialDimType` values present in real data rows (e.g., numeric UN region codes like `"513"` for `UNREGION`). They are reachable through `spatial_type` (optionally narrowed with `spatial_codes`) and also appear in unfiltered results.
 - Some indicators carry a `DataSourceDimType` / `DataSourceDim` coordinate (`DATASOURCE` / `DATASOURCE_*`): estimates from different surveys for the same country, year, and sex are separate rows with identical other coordinates. `data_source` selects one.
@@ -76,7 +76,7 @@ Primary use case is the find-then-query workflow: search/browse indicators → g
 |:--------|:---------|:------------|
 | `GHO_BASE_URL` | No | Override the GHO API base URL. Defaults to `https://ghoapi.azureedge.net/api/`. |
 | `GHO_REQUEST_TIMEOUT_MS` | No | Service-operation deadline covering attempts, body reads, retries, and backoff. Default `30000` milliseconds. |
-| `GHO_CLAMP_LIMITS` | No | With the default `true`, page limits above 1,000 clamp with a notice, including both paged dimension resources. Metadata processes 10 codes with continuation. Set `false` to advertise and enforce the maxima. |
+| `GHO_CLAMP_LIMITS` | No | With the default `true`, page limits above 1,000 clamp with a notice, including both paged dimension resources. Metadata processes 10 codes and dimension-value `codes` processes 25 entries, each with continuation. Set `false` to advertise and enforce the maxima. |
 
 No API key needed. No auth config needed.
 
@@ -103,9 +103,9 @@ The GHO OData API has a clear three-layer model:
 
 | Layer | Endpoint | Notes |
 |:------|:---------|:------|
-| **Indicator catalog** | `GET /Indicator` | Returns `IndicatorCode`, `IndicatorName`, `Language`. Supports `$filter=contains(IndicatorName,'...')`, `$top`, `$skip`, `$count`. |
+| **Indicator catalog** | `GET /Indicator` | Returns `IndicatorCode`, `IndicatorName`, `Language`. `who_search_indicators` loads the full catalog (`$count=true&$orderby=IndicatorCode`, no `$top`) into a 1-hour in-memory decoded/NFKC cache for local word matching; `who_list_indicators` and metadata `indicatorCode` lookups query `/Indicator` upstream with `$count=true`. |
 | **Dimension catalog** | `GET /DIMENSION` | List of all dimension type codes and titles (`Code`, `Title`). No nav property on this endpoint — use the separate DimensionValues endpoint. |
-| **Dimension values** | `GET /DIMENSION/{code}/DimensionValues` | Valid values for one dimension type. Fields: `Code`, `Title`, `ParentDimension`, `Dimension`, `ParentCode`, `ParentTitle`. Invalid dimension code returns HTTP 200 with empty `value` array. |
+| **Dimension values** | `GET /DIMENSION/{code}/DimensionValues` | Valid values for one dimension type. Fields: `Code`, `Title`, `ParentDimension`, `Dimension`, `ParentCode`, `ParentTitle`. Unknown codes and existing empty dimensions (e.g. `COUNTY`) both return HTTP 200 with an empty `value` array; `GET /DIMENSION/{code}` distinguishes them (HTTP 404 vs 200). `Title` and `ParentTitle` decode HTML entities once while codes stay raw. |
 | **Indicator data** | `GET /{IndicatorCode}` | Each indicator is its own OData entity set. Full row schema: see below. Supports all OData query options. |
 | **Indicator → Dimensions** | `GET /IndicatorDimension?$filter=IndicatorCode eq '...'` | Which dimensions a given indicator actually uses (e.g., WHOSIS_000001 uses COUNTRY, REGION, YEAR, SEX, WORLDBANKINCOMEGROUP, PUBLISHSTATE). Returns HTTP 200 with empty `value` array for unknown codes — not a 404. Fields: `IndicatorCode`, `Language`, `Dimension`, `DimensionName`. |
 
@@ -142,7 +142,7 @@ The GHO OData API has a clear three-layer model:
 | # | Tool | Purpose |
 |:--|:-----|:--------|
 | 1 | `who_search_indicators` | `query: "life expectancy"` → returns `WHOSIS_000001`, `WHOSIS_000002`, etc. |
-| 2 | `who_get_indicator_metadata` | `indicator_codes: ["WHOSIS_000001"]` → confirms SEX and COUNTRY dimensions valid |
+| 2 | `who_get_indicator_metadata` | `indicator_codes: ["WHOSIS_000001"]` → confirms observation availability and that SEX and COUNTRY dimensions are valid |
 | 3 | `who_query_indicator_data` | `indicator_code: "WHOSIS_000001"`, `country_codes: ["JPN","USA","BRA"]`, `year_from: 2020`, `sex: "SEX_BTSX"` |
 
 ### Workflow: Country health profile
@@ -177,7 +177,7 @@ The observation request combines filters in OData so totals and offsets refer to
 
 ```
 input:
-  query: string — words matched independently in indicator names, with exact-code fallback
+  query: string — words matched independently in decoded, NFKC-normalized indicator names, with exact-code fallback
   limit: number (default 20, max 1000) — max results to return
   offset: number (default 0)
 output:
@@ -190,6 +190,8 @@ errors:
   - no_results: NotFound — when query matches nothing
 annotations: readOnlyHint: true, openWorldHint: false
 ```
+
+**Implementation note:** Loads `GET /Indicator?$count=true&$orderby=IndicatorCode` (without `$top`) into an instance-scoped 1-hour in-memory cache of HTML-decoded, NFKC-normalized, lowercased indicator names. This avoids WHO's 20-word OData filter limit and matches displayed Unicode symbols such as `²` and `≥` while excluding raw entity digits. Concurrent cold searches share a refcounted in-flight load: cancelling one caller rejects it as `RequestCancelled` without aborting other waiters, cancelling the sole waiter aborts the upstream request, and each waiter enforces its own `GHO_REQUEST_TIMEOUT_MS` deadline. Both search and `who_list_indicators` require a valid non-negative integer `@odata.count`; full-catalog loads also reject `@odata.nextLink != null`, `value.length !== @odata.count`, or malformed entries as non-retryable `ServiceUnavailable` without caching. Queries that are blank after HTML decoding (such as `&#32;` or `&#160;`) fail `ValidationError` before touching the cache or network. Name matching requires every unique whitespace-separated token as a substring (no accent folding, stemming, or fuzzy expansion); on zero name matches, falls back to a case-insensitive exact `query.trim()` match on `IndicatorCode`. Tool descriptions and server instructions note that listed catalog rows can hold no observations and direct callers to confirm availability with `who_get_indicator_metadata` (up to 10 codes per call) before calling `who_query_indicator_data`.
 
 ### `who_list_indicators`
 
@@ -207,6 +209,8 @@ output:
   notice: string? — limit clamp, paging, or past-end guidance
 annotations: readOnlyHint: true, openWorldHint: false
 ```
+
+Queries `/Indicator` upstream with `$count=true` (requiring a valid non-negative integer `@odata.count`) rather than the in-memory search cache. Its description warns that listed catalog rows can hold no observations and directs callers to confirm candidate availability with `who_get_indicator_metadata` (up to 10 codes per call) before querying.
 
 ### `who_get_indicator_metadata`
 
@@ -259,19 +263,19 @@ output:
   rows: Array<{
     indicatorCode: string,
     spatialDimType: string?,
-    spatialDim: string?,
+    spatialDim: string?,          -- resolve codes to labels via who_list_dimension_values (dimension=spatialDimType, codes)
     parentLocation: string?,      -- ParentLocation: parent WHO region name, absent on region/aggregate rows
     parentLocationCode: string?,  -- ParentLocationCode: parent WHO region code, chainable to region_codes
     year: number?,
     period: string?,
     dim1Type: string?,
-    dim1: string?,
-    dim2Type: string?,   -- Dim2 type when present (e.g. AGEGROUP, ENVCAUSE)
-    dim2: string?,       -- Dim2 value when present
-    dim3Type: string?,   -- Third dimension type when present
-    dim3: string?,       -- Third dimension value when present
-    dataSourceDimType: string?,  -- "DATASOURCE" when the indicator records the source
-    dataSourceDim: string?,      -- Data-source code; rows differing only here are estimates from different sources
+    dim1: string?,                -- resolve codes via who_list_dimension_values (dimension=dim1Type, codes)
+    dim2Type: string?,            -- Dim2 type when present (e.g. AGEGROUP, ENVCAUSE)
+    dim2: string?,                -- Dim2 value when present; resolve via who_list_dimension_values (dimension=dim2Type, codes)
+    dim3Type: string?,            -- Third dimension type when present
+    dim3: string?,                -- Third dimension value when present; resolve via who_list_dimension_values (dimension=dim3Type, codes)
+    dataSourceDimType: string?,   -- "DATASOURCE" when the indicator records the source
+    dataSourceDim: string?,       -- Data-source code; resolve via who_list_dimension_values (dimension="DATASOURCE", codes)
     numericValue: number?,
     low: number?,
     high: number?,
@@ -290,7 +294,7 @@ output:
 errors:
   - indicator_not_found: NotFound — 404 on /{indicatorCode} within the WHO query length limit
   - query_too_long: ValidationError — 404 with a query string over 2,048 bytes
-  - indicator_empty: NotFound — an unfiltered count confirmed zero published observations
+  - indicator_empty: NotFound — an unfiltered count confirmed zero published observations; recovery routes to who_search_indicators and who_get_indicator_metadata (up to 10 candidate codes per call)
   - unresolved_country: ValidationError — no supplied label resolved to a unique WHO country
   - country_lookup_unavailable: ServiceUnavailable — the COUNTRY lookup was incomplete and no direct codes were supplied
   - no_data: NotFound — no rows for this selection and no confirmed global zero
@@ -321,28 +325,34 @@ annotations: readOnlyHint: true, openWorldHint: false
 ```
 input:
   dimension: string — dimension code, e.g. "COUNTRY", "REGION", "SEX", "WORLDBANKINCOMEGROUP", "AGEGROUP"
+  codes: string[]? — 1–1,000 nonblank exact value codes (first 25 processed; max 25 when clamping disabled); case-insensitive, composes with parent_code
   parent_code: string? — restrict values to this parent
   limit: number (default 100, max 1000)
   offset: number (default 0)
 output:
-  values: Array<{
-    code: string,       — maps to DimensionValue.Code
-    label: string,      — maps to DimensionValue.Title
-    parentCode?: string,      — maps to DimensionValue.ParentCode (e.g. WHO region code for a country)
-    parentLabel?: string,     — maps to DimensionValue.ParentTitle
-    parentDimension?: string  — maps to DimensionValue.ParentDimension (e.g. "REGION" for country entries)
-  }>
   dimension: string
+  unprocessedCodes: string[]? — remaining codes entries beyond the 25-entry batch cap, in request order
+  values: Array<{
+    code: string,             — maps to DimensionValue.Code (raw)
+    label: string,            — maps to DimensionValue.Title (HTML entities decoded once)
+    parentCode?: string,      — maps to DimensionValue.ParentCode (raw, e.g. WHO region code for a country)
+    parentLabel?: string,     — maps to DimensionValue.ParentTitle (HTML entities decoded once)
+    parentDimension?: string  — maps to DimensionValue.ParentDimension (raw, e.g. "REGION" for country entries)
+  }>
   totalCount: number
   hasMore: boolean
   nextOffset: number?
   notice: string?
 errors:
-  - dimension_not_found: NotFound — an unfiltered lookup has no values, or an empty parent-filtered lookup fails the dimension metadata existence check
+  - dimension_not_found: NotFound — the dimension returned no values and GET /DIMENSION/{code} returned HTTP 404
+  - malformed_identifier: ValidationError — dimension carries an unpaired UTF-16 surrogate
+  - query_too_long: ValidationError — a query over 2,048 bytes returned HTTP 404
 annotations: readOnlyHint: true, openWorldHint: false
 ```
 
-**Implementation note:** The values endpoint returns HTTP 200 with an empty array for both unknown dimensions and unmatched parent filters. For an empty parent-filtered selection, the service checks the dimension metadata endpoint before asserting existence. A metadata outage propagates as a failure rather than an absence claim. Values use deterministic Code ordering; an offset past a nonempty selection returns an empty page.
+**Implementation note:** The values endpoint returns HTTP 200 with an empty array for unknown dimensions, existing empty dimensions (such as `COUNTY`), and unmatched filters. `listDimensionValues` requires a valid non-negative integer `@odata.count` (failing with `ServiceUnavailable` if missing or invalid). Whenever `total === 0` — unfiltered or filtered — it probes `GET /DIMENSION/{code}`: HTTP 404 throws `dimension_not_found` with `who_list_dimensions` recovery guidance (surfaced by the tool and all three `who://dimension` resources), any other metadata failure propagates, and HTTP 200 returns an empty page with a notice distinguishing an existing empty dimension from an unmatched filter. `Title` and `ParentTitle` decode HTML entities once via `decodeIndicatorName` before Markdown escaping, while codes remain raw.
+
+When `codes` is supplied, `applyReadLimit` bounds the processed batch to 25 entries and returns remaining entries in `unprocessedCodes` (repaired via `wellFormed()`). Simple codes emit `Code in (...)` while codes containing `'` or `\` emit `Code eq '...'` clauses joined with `or` (WHO's OData parser rejects doubled apostrophes and unescaped backslashes inside `in (...)`), parenthesized when combined with `ParentCode eq '...'` via `and`. Queries exceeding 2,048 bytes compact `%2C` to `,` before sending and map a resulting HTTP 404 to `query_too_long`. On a single-page result (`offset === 0 && !hasMore`), unmatched processed codes (case-insensitive) are named in `notice`. Values use deterministic `Code` ordering; an offset past a nonempty selection returns an empty page. On the three `who://dimension/{dimensionCode}/values` resources, any page with `hasMore` emits the complete next continuation URI (`?limit={limit}&offset={nextOffset}`, plus `&parentCode={parentCode}` when filtered) in `notice`.
 
 ### `who_list_dimensions`
 
@@ -418,7 +428,7 @@ https://ghoapi.azureedge.net/api/
 
 ## Design Decisions
 
-**1. No convenience "query by name" shortcut tool.** The initial idea was a `who_get_indicator` that accepts a plain English description and finds-then-fetches in one call. Deferred: without semantic search the name matching would be brittle (`contains()` on IndicatorName), and the two-step workflow (`who_search_indicators` → `who_query_indicator_data`) is only marginally longer while giving the agent explicit confirmation of which indicator code it's using. Add a shortcut if user feedback shows friction.
+**1. No convenience "query by name" shortcut tool.** The initial idea was a `who_get_indicator` that accepts a plain English description and finds-then-fetches in one call. Deferred: without semantic search the name matching would be brittle (substring word matching on indicator names), and the two-step workflow (`who_search_indicators` → `who_query_indicator_data`) is only marginally longer while giving the agent explicit confirmation of which indicator code it's using. Add a shortcut if user feedback shows friction.
 
 **2. Six tools, not three.** Could collapse list/search/metadata into a single tool with a `mode` enum. Kept them separate because the operations have distinct preconditions, input shapes, and output schemas — collapsing would force awkward optional output fields and a longer description. `who_list_dimensions` is a trivial GET on `/DIMENSION` that returns available dimension type codes; without it, callers must already know valid dimension codes to pass to `who_list_dimension_values`, making dimension discovery a dead end.
 

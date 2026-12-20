@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.5.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/who-gho-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/who-gho-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/who-gho-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.5.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/who-gho-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/who-gho-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/who-gho-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -35,7 +35,7 @@ Search over 3,000 indicators from the WHO Global Health Observatory. Check wheth
 | `who_list_indicators` | Browse the full indicator catalog with pagination |
 | `who_get_indicator_metadata` | Fetch indicator names, data availability and dimension types, processing 10 codes per call with continuation for larger batches |
 | `who_list_dimensions` | List all dimension type codes available in the GHO API |
-| `who_list_dimension_values` | List valid codes and labels for a dimension type (COUNTRY, REGION, SEX, etc.) |
+| `who_list_dimension_values` | List valid codes and labels for a dimension type (COUNTRY, REGION, SEX, etc.) or resolve specific codes |
 | `who_query_indicator_data` | Filter one indicator by geography, period, source and dimensions, then sort by year or numeric value |
 
 ### Resources
@@ -57,8 +57,9 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 ### `who_search_indicators` <sub>tool</sub>
 
-- Each whitespace-separated word must match a substring in the indicator name, in any order; no stemming or fuzzy expansion. If names have no matches, an exact indicator-code lookup is attempted.
-- Returns indicator codes and display names for use with `who_query_indicator_data`
+- Searches in memory over the HTML-decoded, NFKC-normalized indicator catalog cached for 1 hour — removes the 20-word upstream OData filter limit and matches displayed Unicode symbols such as `²` and `≥` case-insensitively (`who_list_indicators` and metadata lookups continue to query WHO upstream)
+- Each whitespace-separated word must match a substring in the indicator name, in any order; no stemming, accent folding, or fuzzy expansion. If names have no matches, a case-insensitive exact indicator-code lookup is attempted.
+- Listed catalog rows can hold no observations — confirm candidate availability and dimension types with `who_get_indicator_metadata` (up to 10 codes per call) before calling `who_query_indicator_data`
 - Offset-based pagination (`offset`, default 0) with `limit` default 20, max 1,000. Reports `totalCount`, `hasMore`, `pageInfo`, `nextOffset`
 - An offset at or beyond `totalCount` returns an empty page; a `no_results` error is raised only when nothing matches at all
 
@@ -67,6 +68,7 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 ### `who_list_indicators` <sub>tool</sub>
 
 - No keyword required — browse the full indicator catalog
+- Listed catalog rows can hold no observations — confirm candidate availability and dimension types with `who_get_indicator_metadata` (up to 10 codes per call) before calling `who_query_indicator_data`
 - Offset-based pagination via `limit` (default 50, max 1,000) and `offset`
 - Returns `totalCount`, `hasMore`, `pageInfo`, `offset`, and `nextOffset` (when more remain), plus a `notice` when more remain, the limit was clamped, or the offset is past the end
 - An offset at or beyond `totalCount` returns an empty page with a notice naming the last reachable offset
@@ -93,10 +95,11 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 ### `who_list_dimension_values` <sub>tool</sub>
 
-- Returns codes and labels for the dimension's values (e.g. the 234 country entries, the 43 WHO region codes), plus optional parent-hierarchy fields (`parentCode`, `parentLabel`, `parentDimension`)
+- Returns codes and labels for the dimension's values (e.g. the 234 country entries, the 43 WHO region codes), plus optional parent-hierarchy fields (`parentCode`, `parentLabel`, `parentDimension`). Labels (`label`, `parentLabel`) decode HTML entities to match indicator catalog names while codes remain raw.
+- `codes` resolves specific dimension value codes case-insensitively and returns canonical WHO spellings in `Code` order, composing with `parent_code`. Accepts up to 1,000 entries and processes the first 25 per call, returning the rest in `unprocessedCodes` to submit next. With `GHO_CLAMP_LIMITS=false`, batches over 25 are rejected. On a single-page result (`offset` 0 and `!hasMore`), unmatched processed codes are named in `notice`. Queries exceeding WHO's 2,048-byte limit that return HTTP 404 fail with `query_too_long`.
 - `parent_code` narrows hierarchical dimensions — `dimension: "COUNTRY"` with `parent_code: "EUR"` returns the 58 countries in the WHO European Region
 - Values are ordered by `Code`. Use `offset` and `limit` (default 100, max 1,000) to page through large dimensions such as `DATASOURCE` and `DHSMICSGEOREGION`.
-- A `parent_code` that matches nothing returns an empty page for a known dimension; unknown dimensions fail even with a parent filter
+- Whenever `totalCount` is 0, the server checks dimension metadata — existing empty dimensions (such as `COUNTY`) and unmatched `parent_code` or `codes` filters return an empty page with a notice, while HTTP 404 returns `dimension_not_found`
 - An unpaired UTF-16 surrogate in `dimension` fails as a typed `malformed_identifier` validation error
 
 ---
@@ -111,7 +114,7 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 - `include_uncertainty` defaults to true and includes `low` and `high` where available.
 - `sort` defaults to `year_desc`. Both year orders (`year_desc`, `year_asc`) include rows without numbers. `value_desc` and `value_asc` rank numeric observations, including zero, before paging. For a country comparison, choose a common period, geography type, sex, age group and source where applicable.
 - Pages default to 25 rows and accept up to 1,000. Read `totalRows`, `hasMore`, `pageInfo` and `nextOffset` to continue in the same order. If WHO omits the count or reports a total smaller than the returned page implies, the rows remain available. `pageInfo` reports an unknown total and the notice suggests the next offset to try.
-- `indicator_empty` means WHO reports zero observations for the indicator. Search for another measure with `who_search_indicators`. For `no_data`, check the selected filters and sort order. A failed count check leaves overall availability unknown.
+- `indicator_empty` means WHO reports zero observations for the indicator. Listed catalog rows can hold no observations — search for candidate measures with `who_search_indicators` and confirm availability with `who_get_indicator_metadata` (up to 10 codes per call) before querying. For `no_data`, check the selected filters and sort order. A failed count check leaves overall availability unknown.
 - If the tool reports `query_too_long`, retry with fewer codes or shorter filters. For all countries, use `spatial_type: "COUNTRY"` without `country_codes`.
 - Typed failure reasons: `indicator_not_found`, `indicator_empty`, `no_data`, `unresolved_country`, `country_lookup_unavailable`, `ambiguous_spatial_filter`, `spatial_codes_without_type`, `invalid_year_range`, `invalid_query`, `query_too_long`, `malformed_identifier`
 
@@ -128,9 +131,10 @@ Each mirrors data also reachable via `who_get_indicator_metadata` and `who_list_
 
 ### `who://dimension/{dimensionCode}/values` <sub>resource</sub>
 
-- Bare URI returns the first 100 values for the dimension (`dimensionCode` from `who_list_dimensions`), as `application/json`
+- Bare URI returns the first 100 values for the dimension (`dimensionCode` from `who_list_dimensions`), as `application/json`, with HTML entities decoded in labels while codes remain raw
+- Continue to subsequent pages with `who://dimension/{dimensionCode}/values?limit={limit}&offset={nextOffset}` (adding `&parentCode={parentCode}` when filtered); paginated reads across all three dimension resources emit the complete next URI in `notice`
 - Registered separately from the two paged variants below because the MCP SDK's RFC 6570 matcher treats every URI query variable as required — one template cannot serve both a bare and a paged form
-- An unfiltered empty result means the dimension code does not exist
+- Whenever `totalCount` is 0, the server checks dimension metadata — an existing empty dimension (such as `COUNTY`) returns an empty page with a notice, while HTTP 404 returns `dimension_not_found`
 
 ---
 
@@ -290,7 +294,7 @@ cp .env.example .env
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1` | `in-memory` |
 | `GHO_BASE_URL` | WHO GHO OData API base URL (override for custom/mirrored deployments) | `https://ghoapi.azureedge.net/api/` |
 | `GHO_REQUEST_TIMEOUT_MS` | Service-operation deadline in milliseconds, covering requests, body reads, retries, and backoff | `30000` |
-| `GHO_CLAMP_LIMITS` | Clamp oversized positive integer page limits to 1,000 with a notice. Metadata processes 10 entries and returns continuation. Set `false` to advertise the maxima and reject oversized requests. | `true` |
+| `GHO_CLAMP_LIMITS` | Clamp oversized positive integer page limits to 1,000 with a notice. Metadata processes 10 entries and dimension-value `codes` processes 25 entries, each returning continuation. Set `false` to advertise the maxima and reject oversized requests. | `true` |
 | `OTEL_ENABLED` | Enable OpenTelemetry | `false` |
 | `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP base URL; traces and metrics export to `/v1/traces` and `/v1/metrics` under it. Log export is opt-in through `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`. | none |
