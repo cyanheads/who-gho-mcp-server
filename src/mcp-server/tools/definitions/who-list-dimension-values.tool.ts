@@ -6,6 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { getServerConfig } from '@/config/server-config.js';
 import { getGhoService } from '@/services/gho/gho-service.js';
 import {
   applyReadLimit,
@@ -15,10 +16,13 @@ import {
 } from '@/utils/read-limit.js';
 import { wellFormed } from '@/utils/well-formed.js';
 
+/** Maximum codes resolved in one upstream request; remaining entries return in `unprocessedCodes`. */
+const MAX_CODES_BATCH = 25;
+
 export const whoListDimensionValues = tool('who_list_dimension_values', {
   title: 'List GHO Dimension Values',
   description:
-    'List valid codes and labels for a WHO GHO dimension type such as COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, or AGEGROUP. Use this to discover valid filter values before calling who_query_indicator_data, or to confirm the WHO code for a country, including historical codes. Use who_list_dimensions to discover all available dimension type codes. Results are paged in a deterministic order — narrow hierarchical dimensions with parent_code (e.g. the countries in one WHO region), and page the rest with offset.',
+    'List valid codes and labels for a WHO GHO dimension type such as COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, or AGEGROUP. Use this to discover valid filter values before calling who_query_indicator_data, to confirm the WHO code for a country (including historical codes), or to resolve specific observation codes with codes without scanning a whole dimension. Use who_list_dimensions to discover all available dimension type codes. Results are paged in a deterministic order — resolve exact codes with codes (processes the first 25 entries and returns remaining entries in unprocessedCodes), narrow hierarchical dimensions with parent_code (e.g. the countries in one WHO region), and page the rest with offset.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   input: z.object({
     dimension: z
@@ -26,6 +30,14 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       .min(1)
       .describe(
         'Dimension type code. Use who_list_dimensions to discover all available codes. Common values: COUNTRY, REGION, SEX, WORLDBANKINCOMEGROUP, AGEGROUP.',
+      ),
+    codes: z
+      .array(z.string().trim().min(1))
+      .min(1)
+      .max(getServerConfig().clampLimits ? MAX_PAGE_SIZE : MAX_CODES_BATCH)
+      .optional()
+      .describe(
+        'Exact dimension value codes to resolve, e.g. ["DATASOURCE_NLIS_312831", "DATASOURCE_NLIS_311568"]. Matches case-insensitively and returns canonical WHO spellings in Code order. Processes the first 25 entries and returns remaining entries in unprocessedCodes to submit next. Composes with parent_code.',
       ),
     parent_code: z
       .string()
@@ -48,6 +60,12 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
   }),
   output: z.object({
     dimension: z.string().describe('The requested dimension type code.'),
+    unprocessedCodes: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Remaining codes entries beyond the 25-entry batch cap, in their original order. Submit these codes next.',
+      ),
     values: z
       .array(
         z
@@ -100,7 +118,7 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       .string()
       .optional()
       .describe(
-        'Present when the requested limit was clamped, values were withheld, the parent_code filter matched nothing, or the requested offset ran past the end. Explains what to do next.',
+        'Present when the requested limit or codes batch was bounded, values were withheld, an existing dimension has no published values, a parent_code or codes filter had unmatched entries, or the requested offset ran past the end. Explains what to do next.',
       ),
   },
 
@@ -112,7 +130,7 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
     {
       reason: 'dimension_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'An unfiltered lookup returned no values, or a filtered empty result was confirmed absent by the dimension metadata endpoint.',
+      when: 'The dimension returned no values and was confirmed absent by the dimension metadata endpoint.',
       recovery:
         'Use who_list_dimensions to discover valid dimension type codes and retry with a correct code.',
     },
@@ -123,6 +141,14 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       recovery:
         'Re-send dimension as text with no unpaired UTF-16 surrogate — dimension type codes are ASCII letters and digits, and who_list_dimensions returns valid ones.',
     },
+    {
+      reason: 'query_too_long',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A query over the WHO query length limit returned HTTP 404.',
+      recovery:
+        'Retry with fewer or shorter codes in the codes array, or omit codes to page through the dimension.',
+      thrownBy: 'service',
+    },
   ],
 
   async handler(input, ctx) {
@@ -132,16 +158,32 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       'who_list_dimension_values',
       ctx,
     );
+    let processedCodes: string[] | undefined;
+    let unprocessedCodes: string[] | undefined;
+    let codesClampNotice: string | undefined;
+    if (input.codes) {
+      const { limit: codeLimit } = applyReadLimit(
+        input.codes.length,
+        MAX_CODES_BATCH,
+        'who_list_dimension_values.codes',
+        ctx,
+      );
+      processedCodes = input.codes.slice(0, codeLimit);
+      if (input.codes.length > codeLimit) {
+        unprocessedCodes = input.codes.slice(codeLimit).map(wellFormed);
+        codesClampNotice = `Processed the first ${codeLimit} of ${input.codes.length} requested codes; submit unprocessedCodes in the next call.`;
+      }
+    }
     ctx.log.info('Fetching dimension values', {
       dimension: input.dimension,
       limit: input.limit,
       offset: input.offset,
-      filtered: input.parent_code != null,
+      filtered: input.parent_code != null || processedCodes != null,
+      ...(processedCodes && { codesCount: processedCodes.length }),
     });
     // Echo copies for the response. `dimension` reaches a URL path segment, where the
-    // service refuses an unpaired surrogate outright, so only `parent_code` can carry
-    // one this far — both are repaired so the echo boundary holds without depending on
-    // which upstream route a value happens to take.
+    // service refuses an unpaired surrogate outright, so only `parent_code` and `codes`
+    // can carry one this far — all echoed inputs are repaired at the response boundary.
     const echoedDimension = wellFormed(input.dimension);
     const echoedParentCode = input.parent_code ? wellFormed(input.parent_code) : undefined;
     const { values, total } = await getGhoService()
@@ -151,6 +193,7 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
           limit,
           offset: input.offset,
           ...(input.parent_code && { parentCode: input.parent_code }),
+          ...(processedCodes && { codes: processedCodes }),
         },
         ctx,
       )
@@ -174,15 +217,6 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
         throw err;
       });
 
-    // The service verifies existence for filtered zero-total results. An unfiltered
-    // empty result still identifies an unknown dimension; past-end pages retain total.
-    if (total === 0 && !input.parent_code) {
-      throw ctx.fail(
-        'dimension_not_found',
-        `Dimension "${echoedDimension}" returned no values — it does not exist in the GHO catalog.`,
-      );
-    }
-
     const nextOffset = input.offset + values.length;
     const hasMore = nextOffset < total;
     const pastEnd = total > 0 && input.offset >= total;
@@ -195,24 +229,64 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
       ...(hasMore && { nextOffset }),
     });
 
-    // `notice` is last-wins — compose the applicable segment and write it once.
-    const notices = clampNotice ? [clampNotice] : [];
+    const unmatchedCodes: string[] = [];
+    if (processedCodes && input.offset === 0 && !hasMore) {
+      const returnedCodes = new Set(values.map((v) => v.code.toLowerCase()));
+      const seenUnmatched = new Set<string>();
+      for (const code of processedCodes) {
+        const key = code.toLowerCase();
+        if (!returnedCodes.has(key) && !seenUnmatched.has(key)) {
+          seenUnmatched.add(key);
+          unmatchedCodes.push(wellFormed(code));
+        }
+      }
+    }
+
+    // `notice` is last-wins — compose the applicable segments and write once.
+    const parentSuffix = echoedParentCode ? ` with parent_code "${echoedParentCode}"` : '';
+    const notices: string[] = [];
+    if (clampNotice) notices.push(clampNotice);
+    if (codesClampNotice) notices.push(codesClampNotice);
     if (pastEnd) {
       notices.push(
         `Offset ${input.offset} is at or beyond the ${total} values matching this request; the last reachable offset is ${total - 1}.`,
       );
     } else if (total === 0) {
-      notices.push(
-        `No values in dimension "${echoedDimension}" have parent_code "${echoedParentCode}". The dimension exists; the filter matched nothing. Drop parent_code to list every value, or use who_list_dimension_values on the parent dimension to find a valid code.`,
-      );
-    } else if (hasMore) {
-      notices.push(
-        `Showing ${values.length} of ${total} values (offset ${input.offset}). ${pageGuidance(nextOffset, limit, 'narrow the results with parent_code')}`,
-      );
+      if (processedCodes) {
+        const unmatchedSuffix = unmatchedCodes.length
+          ? ` Unmatched codes: ${unmatchedCodes.join(', ')}.`
+          : '';
+        notices.push(
+          `No values in dimension "${echoedDimension}" matched the requested codes${parentSuffix}. The dimension exists; the filter matched nothing.${unmatchedSuffix}`,
+        );
+      } else if (echoedParentCode) {
+        notices.push(
+          `No values in dimension "${echoedDimension}" have parent_code "${echoedParentCode}". The dimension exists; the filter matched nothing. Drop parent_code to list every value, or use who_list_dimension_values on the parent dimension to find a valid code.`,
+        );
+      } else {
+        notices.push(
+          `Dimension "${echoedDimension}" exists in the GHO catalog but has no published values.`,
+        );
+      }
+    } else {
+      if (unmatchedCodes.length > 0) {
+        notices.push(
+          `Unmatched codes in dimension "${echoedDimension}"${parentSuffix}: ${unmatchedCodes.join(', ')}.`,
+        );
+      }
+      if (hasMore) {
+        notices.push(
+          `Showing ${values.length} of ${total} values (offset ${input.offset}). ${pageGuidance(nextOffset, limit, 'narrow the results with parent_code')}`,
+        );
+      }
     }
 
     if (notices.length) ctx.enrich.notice(notices.join(' '));
-    return { dimension: echoedDimension, values };
+    return {
+      dimension: echoedDimension,
+      ...(unprocessedCodes && { unprocessedCodes }),
+      values,
+    };
   },
 
   format: (result) => {
@@ -231,6 +305,12 @@ export const whoListDimensionValues = tool('who_list_dimension_values', {
           : '';
       lines.push(
         `- **${escapeMarkdownInline(v.code)}**: ${escapeMarkdownInline(v.label)}${parentCode}${parentLabel}${parentDimension}`,
+      );
+    }
+    if (result.unprocessedCodes !== undefined) {
+      if (result.values.length > 0) lines.push('');
+      lines.push(
+        `**Unprocessed codes:** ${result.unprocessedCodes.map(escapeMarkdownInline).join(', ')}. Submit these codes next; only the first ${MAX_CODES_BATCH} entries were processed.`,
       );
     }
     return [{ type: 'text', text: lines.join('\n') }];

@@ -182,7 +182,9 @@ export const whoQueryIndicatorData = tool('who_query_indicator_data', {
             spatialDim: z
               .string()
               .optional()
-              .describe('Spatial dimension value, e.g. "JPN", "AFR", "WB_HI".'),
+              .describe(
+                'Spatial dimension value, e.g. "JPN", "AFR", "WB_HI". Resolve codes to labels with who_list_dimension_values using dimension=spatialDimType and codes.',
+              ),
             parentLocation: z
               .string()
               .optional()
@@ -214,17 +216,29 @@ export const whoQueryIndicatorData = tool('who_query_indicator_data', {
             dim1: z
               .string()
               .optional()
-              .describe('First cross-cutting dimension value, e.g. "SEX_BTSX".'),
+              .describe(
+                'First cross-cutting dimension value, e.g. "SEX_BTSX". Resolve codes to labels with who_list_dimension_values using dimension=dim1Type and codes.',
+              ),
             dim2Type: z
               .string()
               .optional()
               .describe('Second cross-cutting dimension type, e.g. "AGEGROUP".'),
-            dim2: z.string().optional().describe('Second cross-cutting dimension value.'),
+            dim2: z
+              .string()
+              .optional()
+              .describe(
+                'Second cross-cutting dimension value. Resolve codes to labels with who_list_dimension_values using dimension=dim2Type and codes.',
+              ),
             dim3Type: z
               .string()
               .optional()
               .describe('Third cross-cutting dimension type, e.g. CHILDCAUSE.'),
-            dim3: z.string().optional().describe('Third cross-cutting dimension value.'),
+            dim3: z
+              .string()
+              .optional()
+              .describe(
+                'Third cross-cutting dimension value. Resolve codes to labels with who_list_dimension_values using dimension=dim3Type and codes.',
+              ),
             dataSourceDimType: z
               .string()
               .optional()
@@ -235,7 +249,7 @@ export const whoQueryIndicatorData = tool('who_query_indicator_data', {
               .string()
               .optional()
               .describe(
-                'Data-source code, e.g. "DATASOURCE_NLIS_312831". Rows that share country, year, and dimensions but differ here are estimates from different sources — compare within one source, or pass the code to data_source to select it.',
+                'Data-source code, e.g. "DATASOURCE_NLIS_312831". Rows that share country, year, and dimensions but differ here are estimates from different sources — compare within one source, pass the code to data_source to select it, or resolve codes to labels with who_list_dimension_values using dimension="DATASOURCE" and codes.',
               ),
             numericValue: z.number().optional().describe('Machine-readable numeric value.'),
             low: z
@@ -386,7 +400,7 @@ export const whoQueryIndicatorData = tool('who_query_indicator_data', {
       code: JsonRpcErrorCode.NotFound,
       when: 'WHO reports zero observations for this indicator without any filters.',
       recovery:
-        'Use who_search_indicators to find another indicator for this topic and check its availability with who_get_indicator_metadata.',
+        'Use who_search_indicators to find candidate indicators for this topic, then check their availability with who_get_indicator_metadata (one call checks up to 10 candidate codes) before querying.',
     },
     {
       reason: 'no_data',

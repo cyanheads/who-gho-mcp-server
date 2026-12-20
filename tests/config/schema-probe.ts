@@ -37,10 +37,20 @@ process.stdout.write(
       z.toJSONSchema(whoDimensionValuesPageResource.params!),
       z.toJSONSchema(whoDimensionValuesByParentResource.params!),
     ],
-    atCeiling: acceptsPage(1000),
+    atCeiling: [
+      ...acceptsPage(1000),
+      whoListDimensionValues.input.safeParse({
+        dimension: 'DATASOURCE',
+        codes: Array(25).fill('X'),
+      }).success,
+    ],
     accepts: [
       ...acceptsPage(1001),
       whoGetIndicatorMetadata.input.safeParse({ indicator_codes: Array(11).fill('X') }).success,
+      whoListDimensionValues.input.safeParse({
+        dimension: 'DATASOURCE',
+        codes: Array(26).fill('X'),
+      }).success,
     ],
   }),
 );

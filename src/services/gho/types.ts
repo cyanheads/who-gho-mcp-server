@@ -66,6 +66,7 @@ export interface RawDataRow {
 /** OData envelope with an optional count */
 export interface ODataEnvelope<T> {
   '@odata.count'?: number;
+  '@odata.nextLink'?: string;
   value: T[];
 }
 

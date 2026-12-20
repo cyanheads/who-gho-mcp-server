@@ -233,6 +233,18 @@ const ECHO_CASES: readonly (readonly [string, (value: string) => Promise<unknown
     (parent_code) => runToolContract(whoListDimensionValues, { dimension: 'COUNTRY', parent_code }),
   ],
   [
+    'who_list_dimension_values codes',
+    (code) => runToolContract(whoListDimensionValues, { dimension: 'COUNTRY', codes: [code] }),
+  ],
+  [
+    'who_list_dimension_values unprocessedCodes',
+    (code) =>
+      runToolContract(whoListDimensionValues, {
+        dimension: 'COUNTRY',
+        codes: [...Array.from({ length: 25 }, (_, i) => `C${i}`), code],
+      }),
+  ],
+  [
     'who_query_indicator_data indicator_code',
     (indicator_code) => runToolContract(whoQueryIndicatorData, { indicator_code }),
   ],

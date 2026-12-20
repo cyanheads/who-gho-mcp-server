@@ -1191,6 +1191,8 @@ describe('whoQueryIndicatorData — no_data recovery', () => {
     const { data } = errorOf(result);
     expect(data.reason).toBe('indicator_empty');
     expect(data.recovery?.hint).toContain('who_search_indicators');
+    expect(data.recovery?.hint).toContain('who_get_indicator_metadata');
+    expect(data.recovery?.hint).toContain('10');
     expect(textOf(result)).toContain(data.recovery!.hint!);
     expect(textOf(result)).toContain('indicator_empty');
     expect(textOf(result)).not.toContain('Broaden');

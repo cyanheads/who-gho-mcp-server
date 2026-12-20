@@ -16,7 +16,7 @@ import {
 export const whoListIndicators = tool('who_list_indicators', {
   title: 'List WHO GHO Indicators',
   description:
-    'Browse the WHO Global Health Observatory indicator catalog with pagination. Use when you want to explore indicators without a keyword, or to page through the full catalog. Use who_search_indicators when you have a keyword to narrow the results.',
+    'Browse the WHO Global Health Observatory indicator catalog with pagination. Use when you want to explore indicators without a keyword, or to page through the full catalog. Use who_search_indicators when you have a keyword to narrow the results. Listed catalog rows can hold no observations; check candidate codes with who_get_indicator_metadata (up to 10 codes per call) to confirm availability before calling who_query_indicator_data.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   input: z.object({
     limit: readLimitSchema(MAX_PAGE_SIZE)

@@ -3,6 +3,7 @@
  * @module tests/tools/who-list-dimension-values.tool.test
  */
 
+import { notFound, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { whoListDimensionValues } from '@/mcp-server/tools/definitions/who-list-dimension-values.tool.js';
@@ -44,8 +45,10 @@ describe('whoListDimensionValues', () => {
     expect(enrichment.notice).toBeUndefined();
   });
 
-  it('throws dimension_not_found when an unfiltered call returns nothing', async () => {
-    mockService.listDimensionValues.mockResolvedValue(page([]));
+  it('throws dimension_not_found when the service confirms an unfiltered dimension is missing', async () => {
+    mockService.listDimensionValues.mockRejectedValue(
+      notFound('Dimension not found', { reason: 'dimension_not_found' }),
+    );
     const ctx = createMockContext({ errors: whoListDimensionValues.errors });
     const input = whoListDimensionValues.input.parse({ dimension: 'UNKNOWNDIM' });
     await expect(whoListDimensionValues.handler(input, ctx)).rejects.toMatchObject({
@@ -245,5 +248,253 @@ describe('whoListDimensionValues — malformed dimension code (#18)', () => {
       (e: unknown) => e,
     );
     expect(JSON.stringify(err)).not.toContain('\\ud800');
+  });
+});
+
+describe('whoListDimensionValues — existing empty dimensions & codes filter (#51, #60)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('returns an empty page with published-values notice when an existing unfiltered dimension has zero values (#51)', async () => {
+    mockService.listDimensionValues.mockResolvedValue(page([]));
+    const result = await runToolContract(whoListDimensionValues, { dimension: 'COUNTY' });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      dimension: 'COUNTY',
+      values: [],
+      totalCount: 0,
+      hasMore: false,
+      notice: expect.stringMatching(/no published values/i),
+    });
+    expect(JSON.stringify(result.content)).toMatch(/no published values/i);
+  });
+
+  it('batches codes at 25, returns unprocessedCodes on both surfaces, and does not mislabel as page limit (#60)', async () => {
+    const codes = Array.from({ length: 26 }, (_, i) => `CODE_${i + 1}`);
+    mockService.listDimensionValues.mockResolvedValue(
+      page(codes.slice(0, 25).map((code) => ({ code, label: code }))),
+    );
+    const result = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(mockService.listDimensionValues).toHaveBeenCalledWith(
+      { dimensionCode: 'DATASOURCE', limit: 100, offset: 0, codes: codes.slice(0, 25) },
+      expect.anything(),
+    );
+    const structured = result.structuredContent as {
+      unprocessedCodes?: string[];
+      notice?: string;
+    };
+    expect(structured.unprocessedCodes).toEqual(['CODE_26']);
+    expect(structured.notice).not.toContain('Requested limit 26');
+    expect(structured.notice).not.toContain('Unmatched');
+    expect(structured.notice).toContain('unprocessedCodes');
+    const text = result.content
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n');
+    expect(text).toContain('CODE_26');
+    expect(text).toContain('Unprocessed codes');
+  });
+
+  it('compares matched codes case-insensitively and names only unmatched processed codes when one page holds every match (#60)', async () => {
+    mockService.listDimensionValues.mockResolvedValue(
+      page([{ code: 'DEU', label: 'Germany', parentCode: 'EUR' }]),
+    );
+    const result = await runToolContract(whoListDimensionValues, {
+      dimension: 'COUNTRY',
+      codes: ['jpn', 'JPN', 'deu'],
+      parent_code: 'EUR',
+    });
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as { notice?: string; unprocessedCodes?: string[] };
+    expect(structured.unprocessedCodes).toBeUndefined();
+    expect(structured.notice).toContain('jpn');
+    expect(structured.notice).not.toContain('deu');
+    expect(structured.notice).not.toContain('JPN');
+  });
+
+  it('rejects empty codes arrays and whitespace-only entries while preserving framework repairs (#60)', async () => {
+    const empty = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: [],
+    });
+    expect(empty.isError).toBe(true);
+    const blank = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: ['   '],
+    });
+    expect(blank.isError).toBe(true);
+    expect(mockService.listDimensionValues).not.toHaveBeenCalled();
+
+    mockService.listDimensionValues.mockResolvedValue(
+      page([{ code: 'DATASOURCE_NLIS_311568', label: 'NLIS_311568' }]),
+    );
+    const singleString = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: 'DATASOURCE_NLIS_311568' as never,
+    });
+    expect(singleString.isError).toBeFalsy();
+    expect(mockService.listDimensionValues).toHaveBeenLastCalledWith(
+      {
+        dimensionCode: 'DATASOURCE',
+        limit: 100,
+        offset: 0,
+        codes: ['DATASOURCE_NLIS_311568'],
+      },
+      expect.anything(),
+    );
+
+    const stringified = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: '["DATASOURCE_NLIS_311568"]' as never,
+    });
+    expect(stringified.isError).toBeFalsy();
+
+    const nullAbsent = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: null as never,
+    });
+    expect(nullAbsent.isError).toBeFalsy();
+    expect(mockService.listDimensionValues).toHaveBeenLastCalledWith(
+      { dimensionCode: 'DATASOURCE', limit: 100, offset: 0 },
+      expect.anything(),
+    );
+
+    const integerRepaired = await runToolContract(whoListDimensionValues, {
+      dimension: 'YEAR',
+      codes: [2020] as never,
+    });
+    expect(integerRepaired.isError).toBeFalsy();
+    expect(mockService.listDimensionValues).toHaveBeenLastCalledWith(
+      { dimensionCode: 'YEAR', limit: 100, offset: 0, codes: ['2020'] },
+      expect.anything(),
+    );
+  });
+
+  it('omits unprocessedCodes at 25 entries, composes limit and codes clamps, and skips unmatched when paged (#60)', async () => {
+    const twentyFive = Array.from({ length: 25 }, (_, i) => `C${i}`);
+    mockService.listDimensionValues.mockResolvedValue(
+      page(twentyFive.map((code) => ({ code, label: code }))),
+    );
+    const exact = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: twentyFive,
+    });
+    expect(exact.isError).toBeFalsy();
+    expect(exact.structuredContent).not.toHaveProperty('unprocessedCodes');
+    expect((exact.structuredContent as { notice?: string }).notice).toBeUndefined();
+
+    // Composes page limit clamp and codes batch cap without conflating them.
+    const twentySix = [...twentyFive, 'EXTRA'];
+    mockService.listDimensionValues.mockResolvedValue(
+      page(twentyFive.map((code) => ({ code, label: code }))),
+    );
+    const bothClamped = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: twentySix,
+      limit: 1001,
+    });
+    expect(bothClamped.isError).toBeFalsy();
+    const notice = (bothClamped.structuredContent as { notice?: string }).notice ?? '';
+    expect(notice).toContain('Requested limit 1001; applied limit 1000.');
+    expect(notice).toContain('Processed the first 25 of 26 requested codes');
+
+    // Does not claim unmatched codes when offset > 0 or hasMore is true.
+    mockService.listDimensionValues.mockResolvedValue(page([{ code: 'A', label: 'A' }], 2));
+    const paged = await runToolContract(whoListDimensionValues, {
+      dimension: 'COUNTRY',
+      codes: ['A', 'B'],
+      limit: 1,
+    });
+    expect((paged.structuredContent as { notice?: string }).notice).not.toContain('Unmatched');
+
+    mockService.listDimensionValues.mockResolvedValue(page([{ code: 'B', label: 'B' }], 2));
+    const secondPage = await runToolContract(whoListDimensionValues, {
+      dimension: 'COUNTRY',
+      codes: ['A', 'B'],
+      limit: 1,
+      offset: 1,
+    });
+    expect((secondPage.structuredContent as { notice?: string }).notice).toBeUndefined();
+  });
+
+  it('names unmatched codes on zero-match codes lookups and surfaces query_too_long recovery (#60)', async () => {
+    mockService.listDimensionValues.mockResolvedValue(page([]));
+    const noMatch = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: ['*missing*', '*MISSING*'],
+    });
+    expect(noMatch.isError).toBeFalsy();
+    expect((noMatch.structuredContent as { notice?: string }).notice).toContain(
+      'Unmatched codes: *missing*.',
+    );
+    const text = noMatch.content
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n');
+    expect(text).toContain('\\*missing\\*');
+
+    mockService.listDimensionValues.mockRejectedValue(
+      validationError('The query exceeds the WHO query length limit and returned 404.', {
+        reason: 'query_too_long',
+      }),
+    );
+    const tooLong = await runToolContract(whoListDimensionValues, {
+      dimension: 'DATASOURCE',
+      codes: ['LONG_CODE'],
+    });
+    expect(tooLong.isError).toBe(true);
+    expect(tooLong.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'query_too_long',
+          recovery: { hint: expect.stringContaining('codes') },
+        },
+      },
+    });
+  });
+
+  it('logs and counts codes clamping via applyReadLimit only when codes exceeds 25 (#60)', async () => {
+    mockService.listDimensionValues.mockResolvedValue(page([{ code: 'C0', label: 'C0' }]));
+    const ctx25 = createMockContext({ errors: whoListDimensionValues.errors });
+    const notice25 = vi.spyOn(ctx25.log, 'notice');
+    await whoListDimensionValues.handler(
+      whoListDimensionValues.input.parse({
+        dimension: 'DATASOURCE',
+        codes: Array.from({ length: 25 }, (_, i) => `C${i}`),
+      }),
+      ctx25,
+    );
+    expect(notice25).not.toHaveBeenCalled();
+
+    const ctx26 = createMockContext({ errors: whoListDimensionValues.errors });
+    const notice26 = vi.spyOn(ctx26.log, 'notice');
+    await whoListDimensionValues.handler(
+      whoListDimensionValues.input.parse({
+        dimension: 'DATASOURCE',
+        codes: Array.from({ length: 26 }, (_, i) => `C${i}`),
+      }),
+      ctx26,
+    );
+    expect(notice26).toHaveBeenCalledTimes(1);
+    expect(notice26).toHaveBeenCalledWith(
+      'Clamped read limit',
+      expect.objectContaining({ requested: 26, applied: 25 }),
+    );
+  });
+
+  it('escapes unprocessedCodes in format() for both populated and empty value pages (#60)', () => {
+    const emptyBlocks = whoListDimensionValues.format!({
+      dimension: 'DATASOURCE',
+      values: [],
+      unprocessedCodes: ['*code*', '[x](https://example.org)'],
+    });
+    const text = (emptyBlocks[0] as { type: 'text'; text: string }).text;
+    expect(text).toContain('\\*code\\*');
+    expect(text).toContain('\\[x\\](https://example.org)');
   });
 });

@@ -373,17 +373,14 @@ describe('GhoService — request construction', () => {
         }),
     });
 
-    const result = await newService().listIndicators(
-      { query: 'mortality', limit: 2, offset: 2 },
-      createMockContext(),
-    );
+    const result = await newService().listIndicators({ limit: 2, offset: 2 }, createMockContext());
 
     expect(result.total).toBe(31);
     const params = paramsOf(http);
     expect(params.get('$top')).toBe('2');
     expect(params.get('$skip')).toBe('2');
     expect(params.get('$orderby')).toBe('IndicatorCode');
-    expect(params.get('$filter')).toBe("contains(IndicatorName,'mortality')");
+    expect(params.has('$filter')).toBe(false);
   });
 
   it('listDimensionValues sends $top, $skip, $count, and a total $orderby=Code', async () => {
@@ -428,20 +425,6 @@ describe('GhoService — request construction', () => {
 
     expect(result).toEqual({ values: [], total: 0 });
     expect(paramsOf(http).get('$filter')).toBe("ParentCode eq 'EU''R'");
-  });
-
-  it('listDimensionValues falls back to the page length when the upstream omits @odata.count', async () => {
-    http.route({
-      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/SEX/DimensionValues`),
-      respond: () => Response.json({ value: [countryValue, countryValue] }),
-    });
-
-    const result = await newService().listDimensionValues(
-      { dimensionCode: 'SEX', limit: 100, offset: 0 },
-      createMockContext(),
-    );
-
-    expect(result.total).toBe(2);
   });
 
   it('getIndicatorDimensions fans out one filtered request per code', async () => {
@@ -1005,23 +988,28 @@ describe('GhoService — shared service contracts', () => {
     vi.unstubAllGlobals();
   });
 
-  it('ANDs independently escaped tokens and groups literal/entity alternatives', async () => {
+  it('ANDs tokens independently across decoded names in memory without upstream $filter', async () => {
     http.route({
       match: () => true,
       respond: () =>
         Response.json({
-          '@odata.count': 1,
-          value: [{ IndicatorCode: 'RD', IndicatorName: 'R&amp;D health' }],
+          '@odata.count': 2,
+          value: [
+            { IndicatorCode: 'OTHER', IndicatorName: 'R&amp;D adult health' },
+            { IndicatorCode: 'RD', IndicatorName: "R&amp;D children's health" },
+          ],
         }),
     });
     const result = await newService().listIndicators(
       { query: "  R&D\t children's  ", limit: 2, offset: 0 },
       createMockContext(),
     );
-    expect(paramsOf(http).get('$filter')).toBe(
-      "(contains(IndicatorName,'R&D') or contains(IndicatorName,'R&amp;D')) and contains(IndicatorName,'children''s')",
-    );
-    expect(result.indicators[0]?.indicatorName).toBe('R&D health');
+    expect(paramsOf(http).has('$filter')).toBe(false);
+    expect(paramsOf(http).get('$orderby')).toBe('IndicatorCode');
+    expect(result).toEqual({
+      indicators: [{ indicatorCode: 'RD', indicatorName: "R&D children's health" }],
+      total: 1,
+    });
   });
 
   it('rejects whitespace-only queries before sending an unfiltered request', async () => {
@@ -1038,6 +1026,7 @@ describe('GhoService — shared service contracts', () => {
       match: () => true,
       respond: () =>
         Response.json({
+          '@odata.count': 1,
           value: [
             {
               IndicatorCode: 'X',
@@ -1058,20 +1047,11 @@ describe('GhoService — shared service contracts', () => {
     async (offset) => {
       http.route({
         match: () => true,
-        respond: (request) => {
-          const filter = new URL(request.url).searchParams.get('$filter');
-          return Response.json(
-            filter?.startsWith('IndicatorCode eq')
-              ? {
-                  '@odata.count': 1,
-                  value:
-                    offset === 0
-                      ? [{ IndicatorCode: 'imr', IndicatorName: 'Infant mortality' }]
-                      : [],
-                }
-              : { '@odata.count': 0, value: [] },
-          );
-        },
+        respond: () =>
+          Response.json({
+            '@odata.count': 1,
+            value: [{ IndicatorCode: 'imr', IndicatorName: 'Infant mortality' }],
+          }),
       });
       const result = await newService().listIndicators(
         { query: 'imr', limit: 2, offset },
@@ -1082,15 +1062,23 @@ describe('GhoService — shared service contracts', () => {
           offset === 0 ? [{ indicatorCode: 'imr', indicatorName: 'Infant mortality' }] : [],
         total: 1,
       });
-      expect(http.calls).toHaveLength(2);
-      expect(paramsOf(http, 1).get('$skip')).toBe(String(offset));
+      expect(http.calls).toHaveLength(1);
     },
   );
 
   it('does not replace a name match whose requested page is empty', async () => {
     http.route({
       match: () => true,
-      respond: () => Response.json({ '@odata.count': 3, value: [] }),
+      respond: () =>
+        Response.json({
+          '@odata.count': 4,
+          value: [
+            { IndicatorCode: 'A', IndicatorName: 'IMR estimate 1' },
+            { IndicatorCode: 'B', IndicatorName: 'IMR estimate 2' },
+            { IndicatorCode: 'C', IndicatorName: 'IMR estimate 3' },
+            { IndicatorCode: 'imr', IndicatorName: 'Unrelated infant metric' },
+          ],
+        }),
     });
     expect(
       await newService().listIndicators({ query: 'imr', limit: 2, offset: 8 }, createMockContext()),
@@ -1174,11 +1162,12 @@ describe('GhoService — shared service contracts', () => {
   });
 
   it.each([
-    { parentCode: undefined, total: 0 },
-    { parentCode: 'EUR', total: 2 },
+    { label: 'unfiltered', parentCode: undefined, codes: undefined, total: 2 },
+    { label: 'parent-filtered', parentCode: 'EUR', codes: undefined, total: 2 },
+    { label: 'codes-filtered', parentCode: undefined, codes: ['JPN'], total: 2 },
   ])(
-    'does not probe dimension existence for $parentCode with total $total',
-    async ({ parentCode, total }) => {
+    'does not probe dimension existence for $label with positive total $total',
+    async ({ parentCode, codes, total }) => {
       http.route({
         match: () => true,
         respond: () => Response.json({ '@odata.count': total, value: [] }),
@@ -1188,6 +1177,7 @@ describe('GhoService — shared service contracts', () => {
           {
             dimensionCode: 'SEX',
             ...(parentCode !== undefined && { parentCode }),
+            ...(codes !== undefined && { codes }),
             limit: 2,
             offset: 8,
           },
@@ -1198,18 +1188,26 @@ describe('GhoService — shared service contracts', () => {
     },
   );
 
-  it('keeps exact-code misses empty and escapes the fallback literal', async () => {
+  it('keeps exact-code misses empty and matches apostrophe codes in memory', async () => {
     http.route({
       match: () => true,
-      respond: () => Response.json({ '@odata.count': 0, value: [] }),
+      respond: () =>
+        Response.json({
+          '@odata.count': 1,
+          value: [{ IndicatorCode: "ODD'CODE", IndicatorName: 'Unrelated title' }],
+        }),
     });
+    const svc = newService();
     expect(
-      await newService().listIndicators(
-        { query: "ODD'CODE", limit: 2, offset: 0 },
-        createMockContext(),
-      ),
+      await svc.listIndicators({ query: "MISSING'CODE", limit: 2, offset: 0 }, createMockContext()),
     ).toEqual({ indicators: [], total: 0 });
-    expect(paramsOf(http, 1).get('$filter')).toBe("IndicatorCode eq 'ODD''CODE'");
+    expect(
+      await svc.listIndicators({ query: "odd'code", limit: 2, offset: 0 }, createMockContext()),
+    ).toEqual({
+      indicators: [{ indicatorCode: "ODD'CODE", indicatorName: 'Unrelated title' }],
+      total: 1,
+    });
+    expect(http.calls).toHaveLength(1);
   });
 
   it('shares resolution across retries but refreshes it on the next request', async () => {
@@ -1314,17 +1312,13 @@ describe('GhoService — shared service contracts', () => {
     },
   );
 
-  it('shares the original deadline with the exact-code fallback request', async () => {
+  it('enforces the operation deadline on a stalled catalog search load', async () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn((_url: unknown, options: RequestInit) => {
         const signal = options.signal!;
         signals.push(signal);
-        if (signals.length === 1)
-          return new Promise<Response>((resolve) =>
-            setTimeout(() => resolve(Response.json({ '@odata.count': 0, value: [] })), 20_000),
-          );
         return new Promise<Response>((_resolve, reject) =>
           signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
         );
@@ -1334,8 +1328,8 @@ describe('GhoService — shared service contracts', () => {
       newService().listIndicators({ query: 'imr', limit: 1, offset: 0 }, createMockContext()),
     );
     expect((await pending)?.code).toBe(JsonRpcErrorCode.Timeout);
-    expect(signals).toHaveLength(2);
-    expect(signals[1]).toBe(signals[0]);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(true);
   });
 
   it.each(['before', 'headers', 'backoff'])(
@@ -1528,7 +1522,10 @@ describe('GhoService — shared service contracts', () => {
             await new Promise<void>((resolve) => setTimeout(resolve, 20000));
             if (request.pathname.endsWith('/Indicator')) {
               const code = request.searchParams.get('$filter')!.split("'")[1];
-              return Response.json({ value: [{ IndicatorCode: code, IndicatorName: code }] });
+              return Response.json({
+                '@odata.count': 1,
+                value: [{ IndicatorCode: code, IndicatorName: code }],
+              });
             }
             return Response.json({ value: [], '@odata.count': 0 });
           }
@@ -1592,13 +1589,15 @@ describe('GhoService — shared service contracts', () => {
               ? [{ Dimension: 'SEX', DimensionName: 'Sex', IndicatorCode: 'raw' }]
               : [],
           });
-        return Response.json({
-          value: filter.includes("'imr'")
+        if (url.pathname.endsWith('/Indicator')) {
+          const value = filter.includes("'imr'")
             ? [{ IndicatorCode: 'imr', IndicatorName: 'Infant mortality' }]
             : filter.includes('whosis')
               ? [{ IndicatorCode: 'WHOSIS_000001', IndicatorName: 'Life &amp; health' }]
-              : [],
-        });
+              : [];
+          return Response.json({ '@odata.count': value.length, value });
+        }
+        return Response.json({ value: [] });
       },
     });
     const result = await newService().getIndicatorMetadata(
@@ -1756,7 +1755,12 @@ describe('indicator-name decoder timing', () => {
       const samples: number[] = [];
       vi.stubGlobal(
         'fetch',
-        vi.fn(async () => Response.json({ '@odata.count': 1, value: [] })),
+        vi.fn(async () =>
+          Response.json({
+            '@odata.count': 1,
+            value: [{ IndicatorCode: 'X', IndicatorName: 'word' }],
+          }),
+        ),
       );
       try {
         const svc = newService();
@@ -1868,5 +1872,940 @@ describe('GhoService — malformed path identifiers (#18)', () => {
     const serialized = JSON.stringify({ message: error.message, data: error.data });
     expect(serialized).not.toContain('\\ud800');
     expect(serialized).not.toContain(BASE);
+  });
+});
+
+describe('GhoService — listDimensionValues (#51, #53, #60)', () => {
+  let http: FetchMockHarness;
+
+  beforeEach(() => {
+    http = createFetchMock();
+    http.install();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    http.restore();
+  });
+
+  it('probes GET /DIMENSION/{code} on unfiltered total === 0 and returns empty page for COUNTY (#51)', async () => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/COUNTY/DimensionValues`),
+      respond: () => Response.json({ '@odata.count': 0, value: [] }),
+    });
+    http.route({
+      match: `${BASE}/DIMENSION/COUNTY`,
+      respond: () => Response.json({ Code: 'COUNTY', Title: 'County' }),
+    });
+
+    const result = await newService().listDimensionValues(
+      { dimensionCode: 'COUNTY', limit: 100, offset: 0 },
+      createMockContext(),
+    );
+
+    expect(result).toEqual({ values: [], total: 0 });
+    expect(http.calls).toHaveLength(2);
+    expect(http.calls[1]!.request.url).toBe(`${BASE}/DIMENSION/COUNTY`);
+  });
+
+  it('maps HTTP 404 metadata probe on unfiltered total === 0 to dimension_not_found with who_list_dimensions guidance (#51)', async () => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/NOT_REAL/DimensionValues`),
+      respond: () => Response.json({ '@odata.count': 0, value: [] }),
+    });
+    http.route({
+      match: `${BASE}/DIMENSION/NOT_REAL`,
+      respond: () =>
+        Response.json({ value: 'The request resource is not found.' }, { status: 404 }),
+    });
+
+    const error = await settle(
+      newService().listDimensionValues(
+        { dimensionCode: 'NOT_REAL', limit: 100, offset: 0 },
+        createMockContext(),
+      ),
+    );
+
+    expect(error?.code).toBe(JsonRpcErrorCode.NotFound);
+    expect(error?.data?.reason).toBe('dimension_not_found');
+    expect(error?.message).toContain('who_list_dimensions');
+    expect((error?.data?.recovery as { hint?: string } | undefined)?.hint).toContain(
+      'who_list_dimensions',
+    );
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it.each([
+    ['omitted', undefined],
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['string', '5'],
+    ['null', null],
+  ])('fails with ServiceUnavailable when @odata.count is %s (#51)', async (_kind, rawCount) => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/SEX/DimensionValues`),
+      respond: () =>
+        Response.json(
+          rawCount === undefined
+            ? { value: [countryValue] }
+            : { '@odata.count': rawCount, value: [countryValue] },
+        ),
+    });
+
+    const error = await settle(
+      newService().listDimensionValues(
+        { dimensionCode: 'SEX', limit: 100, offset: 0 },
+        createMockContext(),
+      ),
+    );
+
+    expect(error?.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('fails fast with ServiceUnavailable when dimension response value is not an array (#51)', async () => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/SEX/DimensionValues`),
+      respond: () => Response.json({ '@odata.count': 1, value: null }),
+    });
+
+    const error = await settle(
+      newService().listDimensionValues(
+        { dimensionCode: 'SEX', limit: 100, offset: 0 },
+        createMockContext(),
+      ),
+    );
+
+    expect(error?.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('decodes HTML entities once in Title and ParentTitle while leaving codes and unknown entities untouched (#53)', async () => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/GHO/DimensionValues`),
+      respond: () =>
+        Response.json({
+          '@odata.count': 4,
+          value: [
+            {
+              Code: 'GB_XPD_RSDV',
+              Title: 'Research and development (R&amp;D) expenditure as a proportion of GDP',
+              ParentCode: 'P&amp;1',
+              ParentTitle: 'Parent &amp; Region &#xb2;',
+              ParentDimension: 'DIM&amp;1',
+            },
+            {
+              Code: 'NCD_BMI_MEANC',
+              Title: 'Mean BMI (kg/m&#xb2;) (crude estimate)',
+            },
+            {
+              Code: 'WHOSIS_000010',
+              Title: 'Adults aged &#8805; 20 years who are obese (%)',
+            },
+            {
+              Code: 'EDGE&amp;CODE',
+              Title: 'Once &amp;lt; &lt;b&gt; &nbsp; &#0; &#xD800;',
+            },
+          ],
+        }),
+    });
+
+    const result = await newService().listDimensionValues(
+      { dimensionCode: 'GHO', limit: 100, offset: 0 },
+      createMockContext(),
+    );
+
+    expect(result.values).toEqual([
+      {
+        code: 'GB_XPD_RSDV',
+        label: 'Research and development (R&D) expenditure as a proportion of GDP',
+        parentCode: 'P&amp;1',
+        parentLabel: 'Parent & Region ²',
+        parentDimension: 'DIM&amp;1',
+      },
+      {
+        code: 'NCD_BMI_MEANC',
+        label: 'Mean BMI (kg/m²) (crude estimate)',
+      },
+      {
+        code: 'WHOSIS_000010',
+        label: 'Adults aged ≥ 20 years who are obese (%)',
+      },
+      {
+        code: 'EDGE&amp;CODE',
+        label: 'Once &lt; <b> &nbsp; &#0; &#xD800;',
+      },
+    ]);
+  });
+
+  it('builds Code in (...) and Code eq filters for quotes/backslashes, parenthesizing compound or with ParentCode (#60)', async () => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/COUNTRY/DimensionValues`),
+      respond: () => Response.json({ '@odata.count': 1, value: [countryValue] }),
+    });
+
+    await newService().listDimensionValues(
+      {
+        dimensionCode: 'COUNTRY',
+        limit: 100,
+        offset: 0,
+        codes: ['DATASOURCE_NLIS_312831', 'DATASOURCE_NLIS_311568'],
+      },
+      createMockContext(),
+    );
+    expect(paramsOf(http, 0).get('$filter')).toBe(
+      "Code in ('DATASOURCE_NLIS_312831','DATASOURCE_NLIS_311568')",
+    );
+
+    await newService().listDimensionValues(
+      {
+        dimensionCode: 'COUNTRY',
+        limit: 100,
+        offset: 0,
+        parentCode: 'EUR',
+        codes: ['JPN', "O'Brien", 'A\\B', 'DEU'],
+      },
+      createMockContext(),
+    );
+    expect(paramsOf(http, 1).get('$filter')).toBe(
+      "ParentCode eq 'EUR' and (Code in ('JPN','DEU') or Code eq 'O''Brien' or Code eq 'A\\B')",
+    );
+
+    await newService().listDimensionValues(
+      {
+        dimensionCode: 'COUNTRY',
+        limit: 100,
+        offset: 0,
+        parentCode: 'EUR',
+        codes: ["O'Brien"],
+      },
+      createMockContext(),
+    );
+    expect(paramsOf(http, 2).get('$filter')).toBe("ParentCode eq 'EUR' and Code eq 'O''Brien'");
+  });
+
+  it.each([
+    ['unfiltered', {}],
+    ['codes-filtered', { codes: ['MISSING'] }],
+  ])(
+    'propagates non-404 metadata failures on %s total === 0 without mapping to dimension_not_found (#51, #60)',
+    async (_label, extra) => {
+      for (const [status, expectedCode, expectedCalls] of [
+        [403, JsonRpcErrorCode.Forbidden, 2],
+        [503, JsonRpcErrorCode.ServiceUnavailable, 8],
+      ] as const) {
+        http.reset();
+        http.route({
+          match: () => true,
+          respond: (request) =>
+            request.url.includes('/DimensionValues?')
+              ? Response.json({ '@odata.count': 0, value: [] })
+              : new Response('metadata failure', { status }),
+        });
+        const error = await settle(
+          newService().listDimensionValues(
+            { dimensionCode: 'COUNTY', limit: 10, offset: 0, ...extra },
+            createMockContext(),
+          ),
+        );
+        expect(error?.code).toBe(expectedCode);
+        expect(error?.data?.reason).toBeUndefined();
+        expect(http.calls).toHaveLength(expectedCalls);
+      }
+
+      http.reset();
+      http.route({
+        match: () => true,
+        respond: (request) =>
+          request.url.includes('/DimensionValues?')
+            ? Response.json({ '@odata.count': 0, value: [] })
+            : new Response('<!DOCTYPE html><html><body>Rate limited</body></html>', {
+                status: 200,
+              }),
+      });
+      const htmlError = await settle(
+        newService().listDimensionValues(
+          { dimensionCode: 'COUNTY', limit: 10, offset: 0, ...extra },
+          createMockContext(),
+        ),
+      );
+      expect(htmlError?.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(htmlError?.data?.reason).toBeUndefined();
+    },
+  );
+
+  it('probes GET /DIMENSION/{code} on codes total === 0 and separates valid empty from 404 (#51, #60)', async () => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/DATASOURCE/DimensionValues`),
+      respond: () => Response.json({ '@odata.count': 0, value: [] }),
+    });
+    http.route({
+      match: `${BASE}/DIMENSION/DATASOURCE`,
+      respond: () => Response.json({ Code: 'DATASOURCE', Title: 'Data source' }),
+    });
+    const ok = await newService().listDimensionValues(
+      { dimensionCode: 'DATASOURCE', limit: 100, offset: 0, codes: ['NO_SUCH_CODE'] },
+      createMockContext(),
+    );
+    expect(ok).toEqual({ values: [], total: 0 });
+    expect(http.calls).toHaveLength(2);
+
+    http.reset();
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/NOT_REAL/DimensionValues`),
+      respond: () => Response.json({ '@odata.count': 0, value: [] }),
+    });
+    http.route({
+      match: `${BASE}/DIMENSION/NOT_REAL`,
+      respond: () => new Response('Not Found', { status: 404 }),
+    });
+    const err = await settle(
+      newService().listDimensionValues(
+        { dimensionCode: 'NOT_REAL', limit: 100, offset: 0, codes: ['A'] },
+        createMockContext(),
+      ),
+    );
+    expect(err?.code).toBe(JsonRpcErrorCode.NotFound);
+    expect(err?.data?.reason).toBe('dimension_not_found');
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('compacts %2C to literal commas above 2048 bytes and maps oversized 404 to query_too_long (#60)', async () => {
+    // 25 codes of 71 chars each: URLSearchParams query is ~2,095 bytes (> 2,048),
+    // and replacing 24 `%2C` sequences with `,` saves 48 bytes → ~2,047 bytes (<= 2,048).
+    const compactableCodes = Array.from(
+      { length: 25 },
+      (_, i) => `C_${String(i).padStart(2, '0')}_${'X'.repeat(66)}`,
+    );
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/DATASOURCE/DimensionValues`),
+      respond: (req) => {
+        const rawQuery = new URL(req.url).search.slice(1);
+        return rawQuery.length > 2048
+          ? new Response('Not Found', { status: 404 })
+          : Response.json({ '@odata.count': 1, value: [countryValue] });
+      },
+    });
+
+    const ok = await newService().listDimensionValues(
+      { dimensionCode: 'DATASOURCE', limit: 100, offset: 0, codes: compactableCodes },
+      createMockContext(),
+    );
+    expect(ok.total).toBe(1);
+    const compactedQuery = new URL(http.calls[0]!.request.url).search.slice(1);
+    expect(compactedQuery).not.toContain('%2C');
+    expect(compactedQuery.length).toBeLessThanOrEqual(2048);
+
+    const tooLongCodes = Array.from(
+      { length: 25 },
+      (_, i) => `L_${String(i).padStart(2, '0')}_${'X'.repeat(90)}`,
+    );
+    const error = await settle(
+      newService().listDimensionValues(
+        { dimensionCode: 'DATASOURCE', limit: 100, offset: 0, codes: tooLongCodes },
+        createMockContext(),
+      ),
+    );
+    expect(error?.code).toBe(JsonRpcErrorCode.ValidationError);
+    expect(error?.data?.reason).toBe('query_too_long');
+    expect(http.calls).toHaveLength(2);
+
+    // A short query returning HTTP 404 is not misclassified as query_too_long.
+    http.reset();
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/DIMENSION/DATASOURCE/DimensionValues`),
+      respond: () => new Response('Not Found', { status: 404 }),
+    });
+    const short404 = await settle(
+      newService().listDimensionValues(
+        { dimensionCode: 'DATASOURCE', limit: 100, offset: 0, codes: ['A'] },
+        createMockContext(),
+      ),
+    );
+    expect(short404?.code).toBe(JsonRpcErrorCode.NotFound);
+    expect(short404?.data?.reason).toBeUndefined();
+  });
+});
+
+describe('GhoService — indicator catalog search & @odata.count (#54)', () => {
+  let http: FetchMockHarness;
+
+  const SAMPLE_CATALOG = [
+    {
+      IndicatorCode: 'GB_XPD_RSDV',
+      IndicatorName: 'Research and development (R&amp;D) expenditure as a proportion of GDP',
+    },
+    {
+      IndicatorCode: 'NCDMORT3070',
+      IndicatorName:
+        'Probability (%) of dying between age 30 and exact age 70 from any of cardiovascular disease, cancer, diabetes, or chronic respiratory disease',
+    },
+    {
+      IndicatorCode: 'NCD_BMI_18C',
+      IndicatorName: 'Prevalence of underweight among adults, BMI < 18.5 (kg/m2) (crude estimate)',
+    },
+    {
+      IndicatorCode: 'NCD_BMI_25C',
+      IndicatorName: 'Prevalence of overweight among adults, BMI &ge; 25 (kg/m2) (crude estimate)',
+    },
+    {
+      IndicatorCode: 'NCD_BMI_30C',
+      IndicatorName: 'Prevalence of obesity among adults, BMI &ge; 30 (kg/m2) (crude estimate)',
+    },
+    {
+      IndicatorCode: 'NCD_BMI_MEANC',
+      IndicatorName: 'Mean BMI (kg/m&#xb2;) (crude estimate)',
+    },
+    {
+      IndicatorCode: 'WHS4_100',
+      IndicatorName:
+        'Diphtheria tetanus toxoid and pertussis third-dose\u00A0 (DTP3) immunization coverage among 1-year-olds (%) (WUENIC)',
+    },
+    {
+      IndicatorCode: 'WHS9_95',
+      IndicatorName: 'Total fertility rate (per woman) &amp; more',
+    },
+    {
+      IndicatorCode: 'WHOSIS_000010',
+      IndicatorName: 'Adults aged &#8805; 20 years who are obese (%)',
+    },
+    {
+      IndicatorCode: 'WHOSIS_000012',
+      IndicatorName: 'Adults aged &#8805; 20 years who are overweight (%)',
+    },
+    {
+      IndicatorCode: 'dptv',
+      IndicatorName: 'DTP3 immunization coverage among one-year-olds (%)',
+    },
+  ];
+
+  const serveCatalog = (rows = SAMPLE_CATALOG, extra: Record<string, unknown> = {}) => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/Indicator?`),
+      respond: () => Response.json({ '@odata.count': rows.length, value: rows, ...extra }),
+    });
+  };
+
+  const catchError = (promise: Promise<unknown>): Promise<ServiceError | undefined> =>
+    promise.then(
+      () => undefined,
+      (err: unknown) => err as ServiceError,
+    );
+
+  const stubPendingFetch = () => {
+    const state = {
+      calls: 0,
+      signal: undefined as AbortSignal | undefined,
+      resolve: undefined as ((res: Response) => void) | undefined,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, options: RequestInit) => {
+        state.calls++;
+        const signal = options.signal!;
+        state.signal = signal;
+        return new Promise<Response>((resolve, reject) => {
+          state.resolve = resolve;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }),
+    );
+    return state;
+  };
+
+  beforeEach(() => {
+    http = createFetchMock();
+    http.install();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    http.restore();
+    vi.unstubAllGlobals();
+  });
+
+  it('characterizes listIndicators without query and with indicatorCode keeping upstream paging requests', async () => {
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/Indicator?`),
+      respond: () =>
+        Response.json({
+          '@odata.count': 3099,
+          value: [{ IndicatorCode: 'A', IndicatorName: 'R&amp;D indicator' }],
+        }),
+    });
+    const svc = newService();
+    const listed = await svc.listIndicators({ limit: 50, offset: 100 }, createMockContext());
+    expect(listed).toEqual({
+      indicators: [{ indicatorCode: 'A', indicatorName: 'R&D indicator' }],
+      total: 3099,
+    });
+    expect(paramsOf(http, 0).get('$top')).toBe('50');
+    expect(paramsOf(http, 0).get('$skip')).toBe('100');
+    expect(paramsOf(http, 0).get('$orderby')).toBe('IndicatorCode');
+    expect(paramsOf(http, 0).get('$count')).toBe('true');
+    expect(paramsOf(http, 0).has('$filter')).toBe(false);
+
+    const byCode = await svc.listIndicators(
+      { indicatorCode: 'A', limit: 1, offset: 0 },
+      createMockContext(),
+    );
+    expect(byCode.total).toBe(3099);
+    expect(paramsOf(http, 1).get('$filter')).toBe("IndicatorCode eq 'A'");
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it.each([
+    ['omitted', undefined],
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['string', '1'],
+    ['null', null],
+  ])(
+    'fails with ServiceUnavailable when @odata.count is %s on list and indicatorCode paths (#54)',
+    async (_kind, rawCount) => {
+      http.route({
+        match: (req) => req.url.startsWith(`${BASE}/Indicator?`),
+        respond: () =>
+          Response.json(
+            rawCount === undefined
+              ? { value: [{ IndicatorCode: 'A', IndicatorName: 'Alpha' }] }
+              : {
+                  '@odata.count': rawCount,
+                  value: [{ IndicatorCode: 'A', IndicatorName: 'Alpha' }],
+                },
+          ),
+      });
+
+      const listErr = await settle(
+        newService().listIndicators({ limit: 10, offset: 0 }, createMockContext()),
+      );
+      expect(listErr?.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+
+      const codeErr = await settle(
+        newService().listIndicators(
+          { indicatorCode: 'A', limit: 1, offset: 0 },
+          createMockContext(),
+        ),
+      );
+      expect(codeErr?.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    },
+  );
+
+  it.each(['   \t\n ', '&#32;', '&#160;', '&#x9;', '&#32; &#xA0;\t'])(
+    'rejects post-decode empty query %j with ValidationError and zero upstream calls (#54)',
+    async (query) => {
+      serveCatalog();
+      const err = await settle(
+        newService().listIndicators({ query, limit: 20, offset: 0 }, createMockContext()),
+      );
+      expect(err?.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(http.calls).toHaveLength(0);
+    },
+  );
+
+  it('searches decoded NFKC catalog in memory, matches >20-word and entity queries, and preserves order (#54)', async () => {
+    serveCatalog();
+    const svc = newService();
+
+    const bmiFull = await svc.listIndicators(
+      { query: 'Mean BMI (kg/m²) (crude estimate)', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(bmiFull).toEqual({
+      indicators: [
+        { indicatorCode: 'NCD_BMI_MEANC', indicatorName: 'Mean BMI (kg/m²) (crude estimate)' },
+      ],
+      total: 1,
+    });
+    expect(http.calls).toHaveLength(1);
+    const params = paramsOf(http, 0);
+    expect(params.get('$count')).toBe('true');
+    expect(params.get('$orderby')).toBe('IndicatorCode');
+    expect(params.has('$top')).toBe(false);
+    expect(params.has('$skip')).toBe(false);
+    expect(params.has('$filter')).toBe(false);
+
+    // Warm cache: all subsequent searches issue 0 upstream calls.
+    const bmiCrude = await svc.listIndicators(
+      { query: 'BMI kg/m² crude', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(bmiCrude.indicators.map((i) => i.indicatorCode)).toEqual([
+      'NCD_BMI_18C',
+      'NCD_BMI_25C',
+      'NCD_BMI_30C',
+      'NCD_BMI_MEANC',
+    ]);
+    expect(bmiCrude.total).toBe(4);
+
+    const obese = await svc.listIndicators(
+      { query: 'Adults aged ≥ 20 years who are obese (%)', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(obese.indicators.map((i) => i.indicatorCode)).toEqual(['WHOSIS_000010']);
+
+    const entityDigits = await svc.listIndicators(
+      { query: '8805', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(entityDigits).toEqual({ indicators: [], total: 0 });
+
+    const longTitle =
+      'Probability (%) of dying between age 30 and exact age 70 from any of cardiovascular disease, cancer, diabetes, or chronic respiratory disease';
+    const reversedLong = longTitle.split(/\s+/).reverse().join(' ');
+    expect(
+      (await svc.listIndicators({ query: longTitle, limit: 20, offset: 0 }, createMockContext()))
+        .indicators,
+    ).toEqual([
+      {
+        indicatorCode: 'NCDMORT3070',
+        indicatorName: longTitle,
+      },
+    ]);
+    expect(
+      (
+        await svc.listIndicators({ query: reversedLong, limit: 20, offset: 0 }, createMockContext())
+      ).indicators.map((i) => i.indicatorCode),
+    ).toEqual(['NCDMORT3070']);
+
+    const sup2 = await svc.listIndicators(
+      { query: 'kg/m²', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    const ascii2 = await svc.listIndicators(
+      { query: 'kg/m2', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(sup2).toEqual(ascii2);
+    expect(sup2.total).toBe(4);
+
+    const rdLit = await svc.listIndicators(
+      { query: 'R&D', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    const rdEnt = await svc.listIndicators(
+      { query: 'R&amp;D', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(rdLit).toEqual(rdEnt);
+    expect(rdLit.indicators.map((i) => i.indicatorCode)).toEqual(['GB_XPD_RSDV']);
+
+    // NBSP in upstream name matches normal space query via NFKC.
+    const nbspMatch = await svc.listIndicators(
+      { query: 'third-dose (DTP3)', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(nbspMatch.indicators.map((i) => i.indicatorCode)).toEqual(['WHS4_100']);
+
+    // Non-goal: accented query does NOT fold to ASCII.
+    const accented = await svc.listIndicators(
+      { query: 'diabètes', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(accented).toEqual({ indicators: [], total: 0 });
+
+    // Exact-code fallback (case-insensitive trim) preserves canonical code and decoded name.
+    const exactCode = await svc.listIndicators(
+      { query: '  whs9_95  ', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(exactCode).toEqual({
+      indicators: [
+        { indicatorCode: 'WHS9_95', indicatorName: 'Total fertility rate (per woman) & more' },
+      ],
+      total: 1,
+    });
+    // Past-end offset on exact-code fallback preserves total 1.
+    const exactPastEnd = await svc.listIndicators(
+      { query: 'whs9_95', limit: 20, offset: 1 },
+      createMockContext(),
+    );
+    expect(exactPastEnd).toEqual({ indicators: [], total: 1 });
+
+    // Still only ONE upstream request for all searches combined!
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('expires the catalog cache after 1 hour and protects cached entries from caller mutation (#54)', async () => {
+    serveCatalog();
+    const svc = newService();
+
+    const first = await svc.listIndicators(
+      { query: 'DTP3', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(first.indicators).toHaveLength(2);
+    expect(http.calls).toHaveLength(1);
+
+    // Mutate returned array and item; cached copy must remain intact.
+    first.indicators[0]!.indicatorName = 'MUTATED';
+    first.indicators.push({ indicatorCode: 'FAKE', indicatorName: 'FAKE' });
+
+    await vi.advanceTimersByTimeAsync(3_599_999);
+    const warm = await svc.listIndicators(
+      { query: 'DTP3', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(http.calls).toHaveLength(1);
+    expect(warm.indicators).toHaveLength(2);
+    expect(warm.indicators[0]!.indicatorName).not.toBe('MUTATED');
+
+    // Cross the 1-hour boundary: must reload.
+    await vi.advanceTimersByTimeAsync(1);
+    const reloaded = await svc.listIndicators(
+      { query: 'DTP3', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(http.calls).toHaveLength(2);
+    expect(reloaded.indicators).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      'nextLink present',
+      () =>
+        Response.json({
+          '@odata.count': 1,
+          '@odata.nextLink': `${BASE}/Indicator?$skip=1`,
+          value: [SAMPLE_CATALOG[0]],
+        }),
+    ],
+    ['missing @odata.count', () => Response.json({ value: [SAMPLE_CATALOG[0]] })],
+    ['length mismatch', () => Response.json({ '@odata.count': 2, value: [SAMPLE_CATALOG[0]] })],
+  ])(
+    'fails uncached on incomplete full-catalog load (%s) and reloads on next search (#54)',
+    async (_label, badResponse) => {
+      let fail = true;
+      http.route({
+        match: (req) => req.url.startsWith(`${BASE}/Indicator?`),
+        respond: () =>
+          fail
+            ? badResponse()
+            : Response.json({ '@odata.count': SAMPLE_CATALOG.length, value: SAMPLE_CATALOG }),
+      });
+      const svc = newService();
+      const err = await settle(
+        svc.listIndicators({ query: 'DTP3', limit: 20, offset: 0 }, createMockContext()),
+      );
+      expect(err?.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+
+      fail = false;
+      const callsBefore = http.calls.length;
+      const ok = await svc.listIndicators(
+        { query: 'DTP3', limit: 20, offset: 0 },
+        createMockContext(),
+      );
+      expect(ok.total).toBe(2);
+      expect(http.calls.length).toBe(callsBefore + 1);
+    },
+  );
+
+  it('deduplicates concurrent cold loads and isolates single-caller cancellation from remaining waiters (#54)', async () => {
+    const pending = stubPendingFetch();
+
+    const svc = newService();
+    const callerA = new AbortController();
+    const callerB = new AbortController();
+
+    const pA = catchError(
+      svc.listIndicators(
+        { query: 'DTP3', limit: 20, offset: 0 },
+        createMockContext({ signal: callerA.signal }),
+      ),
+    );
+    const pB = svc.listIndicators(
+      { query: 'R&D', limit: 20, offset: 0 },
+      createMockContext({ signal: callerB.signal }),
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending.calls).toBe(1);
+
+    // Cancel caller A: rejects A immediately with RequestCancelled without aborting upstream or B.
+    callerA.abort();
+    expect((await pA)?.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    expect(pending.signal!.aborted).toBe(false);
+
+    // Resolve upstream: caller B succeeds cleanly.
+    pending.resolve!(
+      Response.json({ '@odata.count': SAMPLE_CATALOG.length, value: SAMPLE_CATALOG }),
+    );
+    const resB = await pB;
+    expect(resB.indicators.map((i) => i.indicatorCode)).toEqual(['GB_XPD_RSDV']);
+    expect(pending.calls).toBe(1);
+  });
+
+  it('aborts upstream immediately when the sole active waiter cancels and allows a fresh reload (#54)', async () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, options: RequestInit) => {
+        const signal = options.signal!;
+        signals.push(signal);
+        if (signals.length === 1) {
+          return new Promise<Response>((_resolve, reject) =>
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+          );
+        }
+        return Promise.resolve(
+          Response.json({ '@odata.count': SAMPLE_CATALOG.length, value: SAMPLE_CATALOG }),
+        );
+      }),
+    );
+
+    const svc = newService();
+    const caller = new AbortController();
+    const pending = catchError(
+      svc.listIndicators(
+        { query: 'DTP3', limit: 20, offset: 0 },
+        createMockContext({ signal: caller.signal }),
+      ),
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    caller.abort();
+    expect((await pending)?.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    expect(signals[0]!.aborted).toBe(true);
+
+    // Subsequent caller starts a fresh load and succeeds.
+    const next = await svc.listIndicators(
+      { query: 'DTP3', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(signals).toHaveLength(2);
+    expect(next.total).toBe(2);
+  });
+
+  it('enforces per-caller deadlines without letting an earlier timeout fail a later waiter (#54)', async () => {
+    const pending = stubPendingFetch();
+
+    const svc = newService();
+    const pA = catchError(
+      svc.listIndicators({ query: 'DTP3', limit: 20, offset: 0 }, createMockContext()),
+    );
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    const pB = svc.listIndicators({ query: 'R&D', limit: 20, offset: 0 }, createMockContext());
+    expect(pending.calls).toBe(1);
+
+    // At t = 30s, caller A times out, but caller B is still within its 30s window.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await pA)?.code).toBe(JsonRpcErrorCode.Timeout);
+    expect(pending.signal!.aborted).toBe(false);
+
+    // At t = 32s, upstream completes and resolves caller B.
+    await vi.advanceTimersByTimeAsync(2_000);
+    pending.resolve!(
+      Response.json({ '@odata.count': SAMPLE_CATALOG.length, value: SAMPLE_CATALOG }),
+    );
+    const resB = await pB;
+    expect(resB.indicators.map((i) => i.indicatorCode)).toEqual(['GB_XPD_RSDV']);
+    expect(pending.calls).toBe(1);
+  });
+
+  it('aborts upstream when the sole waiter times out and rejects already-aborted callers with zero calls (#54)', async () => {
+    const pending = stubPendingFetch();
+
+    const svc = newService();
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preErr = await catchError(
+      svc.listIndicators(
+        { query: 'DTP3', limit: 20, offset: 0 },
+        createMockContext({ signal: preAborted.signal }),
+      ),
+    );
+    expect(preErr?.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    expect(pending.calls).toBe(0);
+
+    const timeoutErr = await settle(
+      svc.listIndicators({ query: 'DTP3', limit: 20, offset: 0 }, createMockContext()),
+    );
+    expect(timeoutErr?.code).toBe(JsonRpcErrorCode.Timeout);
+    expect(pending.calls).toBe(1);
+    expect(pending.signal!.aborted).toBe(true);
+  });
+
+  it('self-searches every decoded catalog entry including >20-word, NBSP, entity, and lone-surrogate names (#54)', async () => {
+    const catalog = [
+      ...SAMPLE_CATALOG,
+      { IndicatorCode: 'SURR_1', IndicatorName: `Edge ${LONE_SURROGATE} &#8805; &#xb2; entry` },
+    ];
+    serveCatalog(catalog);
+    const svc = newService();
+
+    for (const row of catalog) {
+      const decodedName = decodeIndicatorName(row.IndicatorName);
+      const res = await svc.listIndicators(
+        { query: decodedName, limit: 50, offset: 0 },
+        createMockContext(),
+      );
+      expect(
+        res.indicators.some((entry) => entry.indicatorCode === row.IndicatorCode),
+        `self-search missed ${row.IndicatorCode}`,
+      ).toBe(true);
+    }
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('does not cache a failed upstream 503 load and retries cleanly on the next search (#54)', async () => {
+    let unavailable = true;
+    http.route({
+      match: (req) => req.url.startsWith(`${BASE}/Indicator?`),
+      respond: () =>
+        unavailable
+          ? new Response('Service Unavailable', { status: 503 })
+          : Response.json({ '@odata.count': SAMPLE_CATALOG.length, value: SAMPLE_CATALOG }),
+    });
+    const svc = newService();
+    const err = await settle(
+      svc.listIndicators({ query: 'DTP3', limit: 20, offset: 0 }, createMockContext()),
+    );
+    expect(err?.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(http.calls).toHaveLength(4);
+
+    unavailable = false;
+    const ok = await svc.listIndicators(
+      { query: 'DTP3', limit: 20, offset: 0 },
+      createMockContext(),
+    );
+    expect(ok.total).toBe(2);
+    expect(http.calls).toHaveLength(5);
+  });
+
+  it('aborts upstream only when the last concurrent waiter cancels (#54)', async () => {
+    const pending = stubPendingFetch();
+
+    const svc = newService();
+    const a = new AbortController();
+    const b = new AbortController();
+    const pA = catchError(
+      svc.listIndicators(
+        { query: 'DTP3', limit: 20, offset: 0 },
+        createMockContext({ signal: a.signal }),
+      ),
+    );
+    const pB = catchError(
+      svc.listIndicators(
+        { query: 'R&D', limit: 20, offset: 0 },
+        createMockContext({ signal: b.signal }),
+      ),
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending.calls).toBe(1);
+
+    a.abort();
+    expect((await pA)?.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    expect(pending.signal!.aborted).toBe(false);
+
+    b.abort();
+    expect((await pB)?.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    expect(pending.signal!.aborted).toBe(true);
   });
 });

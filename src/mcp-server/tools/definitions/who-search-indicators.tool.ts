@@ -18,7 +18,7 @@ import { wellFormed } from '@/utils/well-formed.js';
 export const whoSearchIndicators = tool('who_search_indicators', {
   title: 'Search WHO GHO Indicators',
   description:
-    'Search the WHO Global Health Observatory indicator catalog by words in the indicator name. Every whitespace-separated word must match independently as a case-insensitive substring, in any order; try "tuberculosis incidence", "sanitation basic", or "HIV". When no names match, an exact indicator-code lookup is attempted. Returns canonical indicator codes and names for who_query_indicator_data. Refine the query or page through the same result set with offset.',
+    'Search the WHO Global Health Observatory indicator catalog by words in the indicator name. Every whitespace-separated word must match independently as a case-insensitive substring, in any order; try "tuberculosis incidence", "sanitation basic", or "HIV". When no names match, an exact indicator-code lookup is attempted. Listed catalog rows can hold no observations; check candidate codes with who_get_indicator_metadata (up to 10 codes per call) to confirm availability before calling who_query_indicator_data. Refine the query or page through the same result set with offset.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   input: z.object({
     query: z

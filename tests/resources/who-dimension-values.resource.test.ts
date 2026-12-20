@@ -61,16 +61,23 @@ describe('whoDimensionValuesResource', () => {
     expect(result.totalCount).toBe(234);
     expect(result.hasMore).toBe(true);
     expect(result.nextOffset).toBe(1);
-    expect(result.notice).toContain('offset 1');
+    expect(result.notice).toContain('who://dimension/COUNTRY/values?limit=100&offset=1');
   });
 
-  it('throws not found for unknown dimension code', async () => {
-    mockService.listDimensionValues.mockResolvedValue(page([]));
+  it('propagates not found with who_list_dimensions guidance for unknown dimension code', async () => {
+    const error = notFound(
+      'Dimension "NOTEXIST" not found in the GHO catalog. Use who_list_dimensions to discover valid dimension type codes.',
+      {
+        reason: 'dimension_not_found',
+        recovery: {
+          hint: 'Use who_list_dimensions to discover valid dimension type codes and retry with a correct code.',
+        },
+      },
+    );
+    mockService.listDimensionValues.mockRejectedValue(error);
     const ctx = createMockContext();
     const params = whoDimensionValuesResource.params!.parse({ dimensionCode: 'NOTEXIST' });
-    await expect(whoDimensionValuesResource.handler(params, ctx)).rejects.toThrow(
-      /not exist|not found/i,
-    );
+    await expect(whoDimensionValuesResource.handler(params, ctx)).rejects.toBe(error);
   });
 
   it('returns sparse values without parent fields', async () => {
@@ -142,17 +149,22 @@ describe('whoDimensionValuesPageResource', () => {
     expect(result.notice).toContain('last reachable offset is 233');
   });
 
-  it('still throws not found when an unfiltered first page is empty', async () => {
-    mockService.listDimensionValues.mockResolvedValue(page([]));
+  it('propagates not found with who_list_dimensions guidance when the service rejects an unknown paged dimension', async () => {
+    const error = notFound(
+      'Dimension "NOTEXIST" not found in the GHO catalog. Use who_list_dimensions to discover valid dimension type codes.',
+      {
+        reason: 'dimension_not_found',
+        recovery: { hint: 'Use who_list_dimensions to discover valid codes.' },
+      },
+    );
+    mockService.listDimensionValues.mockRejectedValue(error);
     const ctx = createMockContext();
     const params = whoDimensionValuesPageResource.params!.parse({
       dimensionCode: 'NOTEXIST',
       limit: '100',
       offset: '0',
     });
-    await expect(whoDimensionValuesPageResource.handler(params, ctx)).rejects.toThrow(
-      /not exist|not found/i,
-    );
+    await expect(whoDimensionValuesPageResource.handler(params, ctx)).rejects.toBe(error);
   });
 });
 
@@ -289,5 +301,117 @@ describe('who://dimension resources — malformed dimension code (#18)', () => {
         recovery: { hint: expect.stringContaining('dimensionCode') },
       },
     });
+  });
+});
+
+describe('who://dimension resources — empty existing dimensions & continuation URIs (#51, #52)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    [
+      'bare',
+      () => whoDimensionValuesResource.handler({ dimensionCode: 'COUNTY' }, createMockContext()),
+    ],
+    [
+      'paged',
+      () =>
+        whoDimensionValuesPageResource.handler(
+          { dimensionCode: 'COUNTY', limit: 1, offset: 0 },
+          createMockContext(),
+        ),
+    ],
+    [
+      'parent-filtered',
+      () =>
+        whoDimensionValuesByParentResource.handler(
+          { dimensionCode: 'COUNTY', limit: 1, offset: 0, parentCode: 'EUR' },
+          createMockContext(),
+        ),
+    ],
+  ])(
+    'returns an empty page for existing empty dimension COUNTY via %s URI (#51)',
+    async (shape, read) => {
+      mockService.listDimensionValues.mockResolvedValue(page([]));
+      const result = await read();
+      expect(result).toMatchObject({
+        dimension: 'COUNTY',
+        values: [],
+        totalCount: 0,
+        hasMore: false,
+      });
+      expect(result.nextOffset).toBeUndefined();
+      expect(result.notice).toBeDefined();
+      if (shape === 'parent-filtered') {
+        expect(result.notice).toContain('parentCode "EUR"');
+      } else {
+        expect(result.notice).toMatch(/no published values/i);
+      }
+    },
+  );
+
+  it('names the complete paged continuation URI on bare, paged, parent-filtered, and clamped reads (#52)', async () => {
+    mockService.listDimensionValues.mockResolvedValueOnce(
+      page(
+        Array.from({ length: 100 }, (_, i) => ({ code: `C${i}`, label: `Country ${i}` })),
+        234,
+      ),
+    );
+    const bare = await whoDimensionValuesResource.handler(
+      { dimensionCode: 'COUNTRY' },
+      createMockContext(),
+    );
+    expect(bare.notice).toContain('who://dimension/COUNTRY/values?limit=100&offset=100');
+
+    mockService.listDimensionValues.mockResolvedValueOnce(
+      page(
+        [
+          { code: 'ALB', label: 'Albania' },
+          { code: 'AND', label: 'Andorra' },
+        ],
+        58,
+      ),
+    );
+    const parent = await whoDimensionValuesByParentResource.handler(
+      { dimensionCode: 'COUNTRY', limit: 2, offset: 0, parentCode: 'EUR' },
+      createMockContext(),
+    );
+    expect(parent.notice).toContain(
+      'who://dimension/COUNTRY/values?limit=2&offset=2&parentCode=EUR',
+    );
+
+    mockService.listDimensionValues.mockResolvedValueOnce(
+      page([{ code: 'DS1', label: 'DS1' }], 9033),
+    );
+    const clamped = await whoDimensionValuesPageResource.handler(
+      { dimensionCode: 'DATASOURCE', limit: 5000, offset: 0 },
+      createMockContext(),
+    );
+    expect(clamped.notice).toContain('Requested limit 5000; applied limit 1000.');
+    expect(clamped.notice).toContain('who://dimension/DATASOURCE/values?limit=1000&offset=1');
+
+    mockService.listDimensionValues.mockResolvedValueOnce(page([{ code: 'ZWE', label: 'ZWE' }], 1));
+    const last = await whoDimensionValuesResource.handler(
+      { dimensionCode: 'COUNTRY' },
+      createMockContext(),
+    );
+    expect(last.notice).toBeUndefined();
+  });
+
+  it('names ?limit={limit}&offset={nextOffset} in the bare resource description (#52)', () => {
+    expect(whoDimensionValuesResource.description).toContain('?limit={limit}&offset={nextOffset}');
+  });
+
+  it('preserves percent-encoded URI variables without double percent-encoding in next URI (#52)', async () => {
+    mockService.listDimensionValues.mockResolvedValue(page([{ code: 'A', label: 'Alpha' }], 10));
+    const result = await whoDimensionValuesByParentResource.handler(
+      { dimensionCode: 'DIM%20A', limit: 1, offset: 0, parentCode: 'EUR%201' },
+      createMockContext(),
+    );
+    expect(result.notice).toContain(
+      'who://dimension/DIM%20A/values?limit=1&offset=1&parentCode=EUR%201',
+    );
+    expect(result.notice).not.toContain('%2520');
   });
 });

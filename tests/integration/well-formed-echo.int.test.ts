@@ -7,14 +7,20 @@
  * @module tests/integration/well-formed-echo.int.test
  */
 
-import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it } from 'vitest';
+import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
+import {
+  createInMemoryStorage,
+  createMockContext,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { whoDimensionValuesByParentResource } from '@/mcp-server/resources/definitions/who-dimension-values.resource.js';
 import { whoIndicatorMetadataResource } from '@/mcp-server/resources/definitions/who-indicator-metadata.resource.js';
 import { whoGetIndicatorMetadata } from '@/mcp-server/tools/definitions/who-get-indicator-metadata.tool.js';
 import { whoListDimensionValues } from '@/mcp-server/tools/definitions/who-list-dimension-values.tool.js';
 import { whoQueryIndicatorData } from '@/mcp-server/tools/definitions/who-query-indicator-data.tool.js';
 import { whoSearchIndicators } from '@/mcp-server/tools/definitions/who-search-indicators.tool.js';
+import { initGhoService } from '@/services/gho/gho-service.js';
 import {
   ASTRAL,
   errorFrame,
@@ -59,8 +65,19 @@ const servesNothing = () => {
 };
 
 describe('who_search_indicators echoes the query', () => {
+  beforeEach(() => {
+    initGhoService({} as AppConfig, createInMemoryStorage());
+  });
+
+  const SURROGATE_CATALOG = [
+    { IndicatorCode: 'MAL_1', IndicatorName: `malaria${REPLACEMENT} incidence` },
+    { IndicatorCode: 'MAL_2', IndicatorName: `malaria${REPLACEMENT} mortality` },
+  ];
+
+  const ASTRAL_CATALOG = [{ IndicatorCode: 'MAL_A', IndicatorName: `malaria${ASTRAL} incidence` }];
+
   it('repairs an unpaired surrogate in the success enrichment', async () => {
-    respond = () => odata([INDICATOR], 2);
+    respond = () => odata(SURROGATE_CATALOG, SURROGATE_CATALOG.length);
 
     const result = await runToolContract(whoSearchIndicators, {
       query: `malaria${LONE_SURROGATE}`,
@@ -75,7 +92,7 @@ describe('who_search_indicators echoes the query', () => {
   });
 
   it('repairs an unpaired surrogate in the past-the-end notice', async () => {
-    respond = () => odata([], 2);
+    respond = () => odata(SURROGATE_CATALOG, SURROGATE_CATALOG.length);
 
     const result = await runToolContract(whoSearchIndicators, {
       query: `malaria${LONE_SURROGATE}`,
@@ -101,7 +118,7 @@ describe('who_search_indicators echoes the query', () => {
   });
 
   it('leaves a paired astral character in the query byte-identical', async () => {
-    respond = () => odata([INDICATOR], 1);
+    respond = () => odata(ASTRAL_CATALOG, ASTRAL_CATALOG.length);
 
     const result = await runToolContract(whoSearchIndicators, { query: `malaria${ASTRAL}` });
 
@@ -181,6 +198,44 @@ describe('who_list_dimension_values echoes the parent filter', () => {
 
     const frame = expectWellFormedFrame(result, 'who_list_dimension_values astral frame');
     expect((result.structuredContent as { notice?: string }).notice).toContain(ASTRAL);
+    expect(frame).toContain(ASTRAL);
+  });
+
+  it('repairs an unpaired surrogate in unmatched codes and unprocessedCodes (#60)', async () => {
+    servesNothing();
+    const codes = [
+      `BAD${LONE_SURROGATE}`,
+      ...Array.from({ length: 24 }, (_, i) => `C${i}`),
+      `EXTRA${LONE_SURROGATE}`,
+    ];
+    const result = await runToolContract(whoListDimensionValues, {
+      dimension: 'COUNTRY',
+      codes,
+    });
+    expect(result.isError).toBeFalsy();
+    expectWellFormedFrame(result, 'who_list_dimension_values codes surrogate frame');
+    expect(result.structuredContent).toMatchObject({
+      unprocessedCodes: [`EXTRA${REPLACEMENT}`],
+      notice: expect.stringContaining(`BAD${REPLACEMENT}`),
+    });
+  });
+
+  it('leaves paired astral characters in unmatched codes and unprocessedCodes byte-identical (#60)', async () => {
+    servesNothing();
+    const codes = [
+      `BAD${ASTRAL}`,
+      ...Array.from({ length: 24 }, (_, i) => `C${i}`),
+      `EXTRA${ASTRAL}`,
+    ];
+    const result = await runToolContract(whoListDimensionValues, {
+      dimension: 'COUNTRY',
+      codes,
+    });
+    const frame = expectWellFormedFrame(result, 'who_list_dimension_values codes astral frame');
+    expect(result.structuredContent).toMatchObject({
+      unprocessedCodes: [`EXTRA${ASTRAL}`],
+      notice: expect.stringContaining(`BAD${ASTRAL}`),
+    });
     expect(frame).toContain(ASTRAL);
   });
 });
@@ -400,5 +455,22 @@ describe('who://dimension/{dimensionCode}/values echoes the parent filter', () =
     const result = await whoDimensionValuesByParentResource.handler(params, createMockContext());
 
     expect(result.notice).toContain(ASTRAL);
+  });
+
+  it('repairs an unpaired surrogate in the paged continuation URI (#52)', async () => {
+    respond = () => odata([{ Code: 'ALB', Title: 'Albania' }], 5);
+
+    const params = whoDimensionValuesByParentResource.params!.parse({
+      dimensionCode: 'COUNTRY',
+      limit: 1,
+      offset: 0,
+      parentCode: LONE_SURROGATE,
+    });
+    const result = await whoDimensionValuesByParentResource.handler(params, createMockContext());
+
+    expectWellFormedFrame(result, 'who://dimension values next-uri parent surrogate payload');
+    expect(result.notice).toContain(
+      `who://dimension/COUNTRY/values?limit=1&offset=1&parentCode=${REPLACEMENT}`,
+    );
   });
 });

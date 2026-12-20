@@ -158,6 +158,24 @@ describe('tool definitions', () => {
     expect(whoListDimensionValues.input.safeParse({ dimension: 'SEX', limit: 1001 }).success).toBe(
       true,
     );
+    expect(
+      whoListDimensionValues.input.safeParse({ dimension: 'DATASOURCE', codes: [] }).success,
+    ).toBe(false);
+    expect(
+      whoListDimensionValues.input.safeParse({ dimension: 'DATASOURCE', codes: ['   '] }).success,
+    ).toBe(false);
+    expect(
+      whoListDimensionValues.input.safeParse({
+        dimension: 'DATASOURCE',
+        codes: Array.from({ length: 1001 }, (_, i) => `C${i}`),
+      }).success,
+    ).toBe(false);
+    const rowShape = whoQueryIndicatorData.output.shape.rows.element.shape;
+    for (const field of ['spatialDim', 'dim1', 'dim2', 'dim3', 'dataSourceDim'] as const) {
+      const desc = rowShape[field].description ?? '';
+      expect(desc, field).toContain('who_list_dimension_values');
+      expect(desc, field).toContain('codes');
+    }
     expect(whoQueryIndicatorData.input.safeParse({ indicator_code: '' }).success).toBe(false);
     expect(
       whoQueryIndicatorData.input.safeParse({ indicator_code: 'X', limit: 1001 }).success,

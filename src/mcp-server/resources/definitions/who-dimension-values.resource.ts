@@ -6,7 +6,6 @@
  */
 
 import { type Context, resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { getGhoService } from '@/services/gho/gho-service.js';
 import { applyReadLimit, MAX_PAGE_SIZE, readLimitSchema } from '@/utils/read-limit.js';
 import { wellFormed } from '@/utils/well-formed.js';
@@ -62,13 +61,14 @@ const outputSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Present when the requested limit was clamped, values were withheld, the parent filter matched nothing, or the offset ran past the end.',
+      'Present when the requested limit was clamped, values were withheld, an existing dimension has no published values, the parent filter matched nothing, or the offset ran past the end.',
     ),
 });
 
 /**
- * Reads one page after the service verifies filtered zero-total dimensions exist;
- * unfiltered empty results and past-end pages retain their distinct outcomes.
+ * Reads one page after the service verifies any zero-total dimension exists;
+ * empty existing dimensions, unmatched parent filters, and past-end pages retain
+ * their distinct notices.
  */
 async function readPage(
   params: { dimensionCode: string; limit: number; offset: number; parentCode?: string },
@@ -89,13 +89,6 @@ async function readPage(
   const echoedDimension = wellFormed(params.dimensionCode);
   const echoedParent = params.parentCode ? wellFormed(params.parentCode) : undefined;
 
-  if (total === 0 && !params.parentCode) {
-    throw notFound(
-      `Dimension "${echoedDimension}" returned no values — it does not exist in the GHO catalog. Use who_list_dimensions to discover valid codes.`,
-      { dimensionCode: echoedDimension },
-    );
-  }
-
   const nextOffset = params.offset + values.length;
   const hasMore = nextOffset < total;
   const pastEnd = total > 0 && params.offset >= total;
@@ -104,9 +97,13 @@ async function readPage(
   if (pastEnd) {
     notice = `Offset ${params.offset} is at or beyond the ${total} values matching this request; the last reachable offset is ${total - 1}.`;
   } else if (total === 0) {
-    notice = `No values in dimension "${echoedDimension}" have parentCode "${echoedParent}". The dimension exists; the filter matched nothing. Read the unfiltered URI to list every value.`;
+    notice =
+      echoedParent !== undefined
+        ? `No values in dimension "${echoedDimension}" have parentCode "${echoedParent}". The dimension exists; the filter matched nothing. Read the unfiltered URI to list every value.`
+        : `Dimension "${echoedDimension}" exists in the GHO catalog but has no published values.`;
   } else if (hasMore) {
-    notice = `Showing ${values.length} of ${total} values (offset ${params.offset}). Read the same URI with offset ${nextOffset} for the next page.`;
+    const nextUri = `who://dimension/${echoedDimension}/values?limit=${limit}&offset=${nextOffset}${echoedParent !== undefined ? `&parentCode=${echoedParent}` : ''}`;
+    notice = `Showing ${values.length} of ${total} values (offset ${params.offset}). Read ${nextUri} for the next page.`;
   }
 
   notice = [clampNotice, notice].filter(Boolean).join(' ') || undefined;
@@ -126,7 +123,7 @@ const sharedDescription =
 
 export const whoDimensionValuesResource = resource('who://dimension/{dimensionCode}/values', {
   name: 'who-dimension-values',
-  description: `${sharedDescription} Returns the first ${DEFAULT_LIMIT} values; read totalCount and nextOffset to reach the rest.`,
+  description: `${sharedDescription} Returns the first ${DEFAULT_LIMIT} values; read who://dimension/{dimensionCode}/values?limit={limit}&offset={nextOffset} (using totalCount and nextOffset from the response) to reach the rest.`,
   mimeType: 'application/json',
   params: z.object({ dimensionCode: dimensionCodeParam }),
   output: outputSchema,

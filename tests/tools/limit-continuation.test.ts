@@ -188,3 +188,48 @@ it('does not return continuation at ten and rejects more than 1000 before any lo
   expect(getIndicatorMetadata).not.toHaveBeenCalled();
   expect(JSON.stringify(invalid.content)).toContain('1000');
 });
+
+it('processes 25 dimension codes, preserves duplicate continuation, composes page limit clamp, and rejects >1000 (#60)', async () => {
+  const prefix = Array.from({ length: 25 }, (_, i) => `D${i}`);
+  listDimensionValues.mockResolvedValue({
+    values: prefix.map((code) => ({ code, label: code })),
+    total: 25,
+  });
+  const atCap = await runToolContract(whoListDimensionValues, {
+    dimension: 'DATASOURCE',
+    codes: prefix,
+  });
+  expect(atCap.isError).toBeFalsy();
+  expect(atCap.structuredContent).not.toHaveProperty('unprocessedCodes');
+
+  const overCap = await runToolContract(whoListDimensionValues, {
+    dimension: 'DATASOURCE',
+    codes: [...prefix, 'D0', 'LAST'],
+    limit: 1001,
+  });
+  expect(overCap.isError).toBeFalsy();
+  expect(listDimensionValues).toHaveBeenLastCalledWith(
+    { dimensionCode: 'DATASOURCE', codes: prefix, limit: 1000, offset: 0 },
+    expect.anything(),
+  );
+  expect(overCap.structuredContent).toMatchObject({
+    unprocessedCodes: ['D0', 'LAST'],
+    notice: expect.stringContaining('Requested limit 1001; applied limit 1000.'),
+  });
+  expect((overCap.structuredContent as { notice?: string }).notice).toContain(
+    'Processed the first 25 of 27 requested codes',
+  );
+  expect((overCap.structuredContent as { notice?: string }).notice).not.toContain(
+    'Requested limit 27',
+  );
+  expect(JSON.stringify(overCap.content)).toContain('LAST');
+
+  listDimensionValues.mockClear();
+  const invalid = await runToolContract(whoListDimensionValues, {
+    dimension: 'DATASOURCE',
+    codes: Array(1001).fill('X'),
+  });
+  expect(invalid.isError).toBe(true);
+  expect(listDimensionValues).not.toHaveBeenCalled();
+  expect(JSON.stringify(invalid.content)).toContain('1000');
+});

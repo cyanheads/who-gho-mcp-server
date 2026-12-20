@@ -10,6 +10,7 @@ import {
   notFound,
   requestCancelled,
   serviceUnavailable,
+  timeout,
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
@@ -39,6 +40,34 @@ const INTERNAL_DIMENSIONS = new Set(['PUBLISHSTATE']);
 
 /** WHO returns 404 for query strings over 2,048 bytes, even on valid indicators. */
 const WHO_QUERY_LIMIT_BYTES = 2048;
+
+/** One-hour TTL for the in-memory decoded indicator catalog cache. */
+const INDICATOR_CATALOG_TTL_MS = 3_600_000;
+
+interface CachedIndicatorEntry {
+  readonly indicatorCode: string;
+  readonly indicatorCodeLower: string;
+  readonly indicatorName: string;
+  readonly normalizedName: string;
+}
+
+interface IndicatorCatalogCache {
+  readonly entries: readonly CachedIndicatorEntry[];
+  readonly expiresAt: number;
+}
+
+type CatalogLoadOutcome =
+  | { readonly ok: true; readonly entries: readonly CachedIndicatorEntry[] }
+  | { readonly ok: false; readonly error: unknown };
+
+interface InFlightCatalogLoad {
+  readonly controller: AbortController;
+  readonly promise: Promise<CatalogLoadOutcome>;
+  waiters: number;
+}
+
+const normalizeSearchText = (value: string): string =>
+  wellFormed(value).normalize('NFKC').toLowerCase();
 
 type Availability = IndicatorMetadata['availability'];
 const DIMENSIONS_UNAVAILABLE = {
@@ -78,6 +107,8 @@ const countPage = z.object({
 export class GhoService {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private indicatorCatalogCache: IndicatorCatalogCache | undefined;
+  private inFlightCatalogLoad: InFlightCatalogLoad | undefined;
 
   constructor(_config: AppConfig, _storage: StorageService) {
     const serverCfg = getServerConfig();
@@ -91,6 +122,9 @@ export class GhoService {
     params: { query?: string; indicatorCode?: string; limit: number; offset: number },
     ctx: Context,
   ): Promise<{ indicators: Indicator[]; total: number }> {
+    if (!params.indicatorCode && params.query !== undefined) {
+      return this.searchIndicators(params.query, params.limit, params.offset, ctx);
+    }
     return this.retry(ctx, 'GhoService.listIndicators', async (signal) => {
       const qs = new URLSearchParams({
         $top: String(params.limit),
@@ -103,47 +137,208 @@ export class GhoService {
       if (params.indicatorCode) {
         // Exact match by code — codes are not substrings of names, so contains() fails here.
         qs.set('$filter', `IndicatorCode eq '${this.escapeODataString(params.indicatorCode)}'`);
-      } else if (params.query !== undefined) {
-        const tokens = params.query.trim().split(/\s+/).filter(Boolean);
-        if (tokens.length === 0)
-          throw validationError(
-            'Search query must contain at least one word. Supply a topic or indicator code.',
-          );
-        qs.set(
-          '$filter',
-          tokens
-            .map((token) => {
-              const literal = `contains(IndicatorName,'${this.escapeODataString(token)}')`;
-              const encoded = token.replaceAll('&', '&amp;');
-              return encoded === token
-                ? literal
-                : `(${literal} or contains(IndicatorName,'${this.escapeODataString(encoded)}'))`;
-            })
-            .join(' and '),
-        );
       }
       const url = `${this.baseUrl}/Indicator?${qs}`;
-      let data = await this.getJson<ODataEnvelope<RawIndicator>>(url, ctx, signal);
-      if (
-        !params.indicatorCode &&
-        params.query !== undefined &&
-        (data['@odata.count'] ?? data.value.length) === 0
-      ) {
-        qs.set('$filter', `IndicatorCode eq '${this.escapeODataString(params.query.trim())}'`);
-        data = await this.getJson<ODataEnvelope<RawIndicator>>(
-          `${this.baseUrl}/Indicator?${qs}`,
-          ctx,
-          signal,
-        );
-      }
+      const data = await this.getJson<ODataEnvelope<RawIndicator>>(url, ctx, signal);
+      const total = this.parseIndicatorCount(data);
       return {
         indicators: data.value.map((r) => ({
           indicatorCode: r.IndicatorCode,
           indicatorName: decodeIndicatorName(r.IndicatorName),
         })),
-        total: data['@odata.count'] ?? data.value.length,
+        total,
       };
     });
+  }
+
+  /**
+   * Search the decoded, NFKC-normalized indicator catalog in memory. Validates the
+   * query before touching the cache or network, and falls back to case-insensitive
+   * exact code matching only when zero names match.
+   */
+  private async searchIndicators(
+    query: string,
+    limit: number,
+    offset: number,
+    ctx: Context,
+  ): Promise<{ indicators: Indicator[]; total: number }> {
+    const tokens = normalizeSearchText(decodeIndicatorName(query)).split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) {
+      throw validationError(
+        'Search query must contain at least one word. Supply a topic or indicator code.',
+      );
+    }
+    if (ctx.signal.aborted) {
+      throw requestCancelled('Request cancelled by the caller.');
+    }
+    const catalog = await this.getIndicatorCatalog(ctx);
+    const uniqueTokens = tokens.length > 1 ? [...new Set(tokens)] : tokens;
+    let matches = catalog.filter((entry) =>
+      uniqueTokens.every((token) => entry.normalizedName.includes(token)),
+    );
+    if (matches.length === 0) {
+      const exactCode = query.trim().toLowerCase();
+      matches = catalog.filter((entry) => entry.indicatorCodeLower === exactCode);
+    }
+    const slice = matches.slice(offset, offset + limit);
+    return {
+      indicators: slice.map((entry) => ({
+        indicatorCode: entry.indicatorCode,
+        indicatorName: entry.indicatorName,
+      })),
+      total: matches.length,
+    };
+  }
+
+  private getIndicatorCatalog(ctx: Context): Promise<readonly CachedIndicatorEntry[]> {
+    if (this.indicatorCatalogCache && Date.now() < this.indicatorCatalogCache.expiresAt) {
+      return Promise.resolve(this.indicatorCatalogCache.entries);
+    }
+    this.inFlightCatalogLoad ??= this.startCatalogLoad(ctx);
+    return this.awaitCatalogLoad(this.inFlightCatalogLoad, ctx);
+  }
+
+  private startCatalogLoad(ctx: Context): InFlightCatalogLoad {
+    const controller = new AbortController();
+    let load!: InFlightCatalogLoad;
+    const promise = (async (): Promise<CatalogLoadOutcome> => {
+      try {
+        const entries = await withRetry(
+          ({ signal }) => this.fetchFullIndicatorCatalog(ctx, signal),
+          {
+            context: ctx,
+            operation: 'GhoService.loadIndicatorCatalog',
+            signal: controller.signal,
+            maxDelayMs: this.timeoutMs,
+          },
+        );
+        if (controller.signal.aborted) {
+          return { ok: false, error: requestCancelled('Request cancelled by the caller.') };
+        }
+        this.indicatorCatalogCache = {
+          entries,
+          expiresAt: Date.now() + INDICATOR_CATALOG_TTL_MS,
+        };
+        return { ok: true, entries };
+      } catch (error: unknown) {
+        return { ok: false, error };
+      } finally {
+        if (this.inFlightCatalogLoad === load) {
+          this.inFlightCatalogLoad = undefined;
+        }
+      }
+    })();
+    load = { controller, promise, waiters: 0 };
+    return load;
+  }
+
+  private awaitCatalogLoad(
+    load: InFlightCatalogLoad,
+    ctx: Context,
+  ): Promise<readonly CachedIndicatorEntry[]> {
+    load.waiters++;
+    return new Promise<readonly CachedIndicatorEntry[]>((resolve, reject) => {
+      let settled = false;
+
+      const leaveEarly = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        load.waiters--;
+        if (load.waiters === 0) {
+          if (this.inFlightCatalogLoad === load) {
+            this.inFlightCatalogLoad = undefined;
+          }
+          load.controller.abort();
+        }
+        reject(error);
+      };
+
+      const onAbort = () => leaveEarly(requestCancelled('Request cancelled by the caller.'));
+      const timer = setTimeout(
+        () =>
+          leaveEarly(
+            timeout(`GhoService.loadIndicatorCatalog timed out after ${this.timeoutMs}ms.`, {
+              deadlineMs: this.timeoutMs,
+            }),
+          ),
+        this.timeoutMs,
+      );
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        ctx.signal.removeEventListener('abort', onAbort);
+      };
+
+      ctx.signal.addEventListener('abort', onAbort, { once: true });
+
+      load.promise.then((outcome) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        load.waiters--;
+        if (outcome.ok) {
+          resolve(outcome.entries);
+        } else {
+          reject(outcome.error);
+        }
+      });
+    });
+  }
+
+  private async fetchFullIndicatorCatalog(
+    ctx: Context,
+    signal: AbortSignal,
+  ): Promise<readonly CachedIndicatorEntry[]> {
+    const qs = new URLSearchParams({
+      $count: 'true',
+      $orderby: 'IndicatorCode',
+    });
+    const url = `${this.baseUrl}/Indicator?${qs}`;
+    const data = await this.getJson<ODataEnvelope<RawIndicator>>(url, ctx, signal);
+    const total = this.parseIndicatorCount(data);
+    if (data['@odata.nextLink'] != null || data.value.length !== total) {
+      throw serviceUnavailable(
+        'GHO API returned an incomplete indicator catalog and cannot be safely searched.',
+        { retryable: false },
+      );
+    }
+    const entries: CachedIndicatorEntry[] = new Array(data.value.length);
+    for (let i = 0; i < data.value.length; i++) {
+      const row = data.value[i];
+      if (
+        row == null ||
+        typeof row.IndicatorCode !== 'string' ||
+        typeof row.IndicatorName !== 'string'
+      ) {
+        throw serviceUnavailable('GHO API returned a malformed indicator catalog entry.', {
+          retryable: false,
+        });
+      }
+      const indicatorName = decodeIndicatorName(row.IndicatorName);
+      entries[i] = {
+        indicatorCode: row.IndicatorCode,
+        indicatorCodeLower: row.IndicatorCode.toLowerCase(),
+        indicatorName,
+        normalizedName: normalizeSearchText(indicatorName),
+      };
+    }
+    return entries;
+  }
+
+  private parseIndicatorCount(data: ODataEnvelope<RawIndicator>): number {
+    if (data == null || typeof data !== 'object' || !Array.isArray(data.value)) {
+      throw serviceUnavailable('GHO API returned an invalid indicator list response.', {
+        retryable: false,
+      });
+    }
+    const parsed = observationCount.safeParse(data['@odata.count']);
+    if (!parsed.success) {
+      throw serviceUnavailable('GHO API returned an indicator list without a valid @odata.count.', {
+        retryable: false,
+      });
+    }
+    return parsed.data;
   }
 
   /** Fetch all dimension type codes and titles. */
@@ -157,12 +352,18 @@ export class GhoService {
 
   /**
    * Fetch one page of valid values for a dimension type, optionally narrowed to a
-   * parent code. An empty page is not evidence the dimension is unknown — the upstream
-   * answers HTTP 200 with `value: []` for both an unknown dimension and a filter that
-   * matched nothing, so callers separate the two from `total` and the filter they sent.
+   * parent code and/or specific value codes. Whenever `total === 0`, probes
+   * `GET /DIMENSION/{code}` to separate an existing empty or unmatched-filter
+   * dimension from an unknown dimension (HTTP 404).
    */
   listDimensionValues(
-    params: { dimensionCode: string; limit: number; offset: number; parentCode?: string },
+    params: {
+      dimensionCode: string;
+      limit: number;
+      offset: number;
+      parentCode?: string;
+      codes?: string[];
+    },
     ctx: Context,
   ): Promise<{ values: DimensionValue[]; total: number }> {
     return this.retry(ctx, 'GhoService.listDimensionValues', async (signal) => {
@@ -174,32 +375,87 @@ export class GhoService {
         // non-null across every GHO dimension, so it is a total order on its own.
         $orderby: 'Code',
       });
+      const filterParts: string[] = [];
       if (params.parentCode) {
-        qs.set('$filter', `ParentCode eq '${this.escapeODataString(params.parentCode)}'`);
+        filterParts.push(`ParentCode eq '${this.escapeODataString(params.parentCode)}'`);
+      }
+      if (params.codes?.length) {
+        const simpleCodes: string[] = [];
+        const eqCodes: string[] = [];
+        for (const code of params.codes) {
+          // WHO's OData parser decodes `in (...)` items as JSON strings, rejecting doubled
+          // apostrophes and unescaped backslashes while accepting `Code eq '...'`.
+          if (code.includes("'") || code.includes('\\')) eqCodes.push(code);
+          else simpleCodes.push(code);
+        }
+        const codeClauses: string[] = [];
+        if (simpleCodes.length > 0) {
+          codeClauses.push(`Code in (${simpleCodes.map((c) => `'${c}'`).join(',')})`);
+        }
+        for (const code of eqCodes) {
+          codeClauses.push(`Code eq '${this.escapeODataString(code)}'`);
+        }
+        const codeFilter = codeClauses.join(' or ');
+        filterParts.push(
+          codeClauses.length > 1 && filterParts.length > 0 ? `(${codeFilter})` : codeFilter,
+        );
+      }
+      if (filterParts.length > 0) {
+        qs.set('$filter', filterParts.join(' and '));
       }
       const dimensionUrl = `${this.baseUrl}/DIMENSION/${this.encodePathSegment(params.dimensionCode, 'dimensionCode')}`;
-      const data = await this.getJson<ODataEnvelope<RawDimensionValue>>(
-        `${dimensionUrl}/DimensionValues?${qs}`,
-        ctx,
-        signal,
-      );
-      const total = data['@odata.count'] ?? data.value.length;
-      if (params.parentCode && total === 0) {
+      let query = qs.toString();
+      if (query.length > WHO_QUERY_LIMIT_BYTES) query = query.replaceAll('%2C', ',');
+      const valuesUrl = `${dimensionUrl}/DimensionValues?${query}`;
+      const response = await this.fetchRaw(valuesUrl, ctx, signal);
+      if (response.status === 404 && query.length > WHO_QUERY_LIMIT_BYTES) {
+        throw validationError('The query exceeds the WHO query length limit and returned 404.', {
+          reason: 'query_too_long',
+        });
+      }
+      if (!response.ok) {
+        throw await this.httpError(response, valuesUrl, ctx);
+      }
+      const data = await this.parseJsonBody<ODataEnvelope<RawDimensionValue>>(response, signal);
+      if (data == null || typeof data !== 'object' || !Array.isArray(data.value)) {
+        throw serviceUnavailable('GHO API returned an invalid dimension value response.', {
+          retryable: false,
+        });
+      }
+      const parsedTotal = observationCount.safeParse(data['@odata.count']);
+      if (!parsedTotal.success) {
+        throw serviceUnavailable(
+          'GHO API returned a dimension page without a valid @odata.count.',
+          {
+            retryable: false,
+          },
+        );
+      }
+      const total = parsedTotal.data;
+      if (total === 0) {
         const metadata = await this.fetchRaw(dimensionUrl, ctx, signal);
-        if (metadata.status === 404)
+        if (metadata.status === 404) {
+          const echoedDimension = wellFormed(params.dimensionCode);
           throw notFound(
-            `Dimension "${wellFormed(params.dimensionCode)}" not found in the GHO catalog.`,
-            { reason: 'dimension_not_found', dimension: wellFormed(params.dimensionCode) },
+            `Dimension "${echoedDimension}" not found in the GHO catalog. Use who_list_dimensions to discover valid dimension type codes.`,
+            {
+              reason: 'dimension_not_found',
+              dimension: echoedDimension,
+              recovery: {
+                hint: 'Use who_list_dimensions to discover valid dimension type codes and retry with a correct code.',
+              },
+            },
           );
+        }
         if (!metadata.ok) throw await this.httpError(metadata, dimensionUrl, ctx);
         await this.parseJsonBody<RawDimension>(metadata, signal);
       }
       return {
         values: data.value.map((v) => ({
           code: v.Code,
-          label: v.Title,
+          label: decodeIndicatorName(v.Title),
           ...(v.ParentCode && { parentCode: v.ParentCode }),
-          ...(v.ParentTitle && { parentLabel: v.ParentTitle }),
+          ...(v.ParentTitle && { parentLabel: decodeIndicatorName(v.ParentTitle) }),
           ...(v.ParentDimension && { parentDimension: v.ParentDimension }),
         })),
         total,

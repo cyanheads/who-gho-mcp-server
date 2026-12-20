@@ -2,6 +2,7 @@
  * @fileoverview Discovery adapter contracts and literal Markdown rendering.
  * @module tests/tools/discovery-contract.test
  */
+import { readFileSync } from 'node:fs';
 import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -146,7 +147,10 @@ describe('discovery contracts', () => {
       await runToolContract(whoSearchIndicators, { query: hostile }),
       await runToolContract(whoListIndicators, {}),
       await runToolContract(whoListDimensions, {}),
-      await runToolContract(whoListDimensionValues, { dimension: hostile }),
+      await runToolContract(whoListDimensionValues, {
+        dimension: hostile,
+        codes: [...Array.from({ length: 25 }, (_, i) => `C${i}`), hostile],
+      }),
       await runToolContract(whoGetIndicatorMetadata, { indicator_codes: [hostile] }),
     ]) {
       expect(result.isError).toBeFalsy();
@@ -160,5 +164,24 @@ describe('discovery contracts', () => {
         JSON.stringify(hostile).slice(1, -1),
       );
     }
+  });
+
+  it('warns on search, list, and server instructions that catalog rows can hold no observations and points to 10-code metadata checks (#61)', () => {
+    for (const def of [whoSearchIndicators, whoListIndicators]) {
+      expect(def.description).not.toContain('\n');
+      expect(def.description).toMatch(/no observations/i);
+      expect(def.description).toContain('who_get_indicator_metadata');
+      expect(def.description).toContain('10');
+      expect(def.description).toContain('who_query_indicator_data');
+    }
+
+    const indexSource = readFileSync(new URL('../../src/index.ts', import.meta.url), 'utf8');
+    const instructionsMatch = /instructions:\s*\n?\s*'([^']+)'/.exec(indexSource);
+    expect(instructionsMatch).not.toBeNull();
+    const instructions = instructionsMatch![1]!;
+    expect(instructions).toMatch(/no observations/i);
+    expect(instructions).toContain('who_get_indicator_metadata');
+    expect(instructions).toContain('10');
+    expect(instructions).toContain('who_query_indicator_data');
   });
 });

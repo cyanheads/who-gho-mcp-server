@@ -4,6 +4,7 @@
  * @module tests/tools/who-list-dimension-values-extended.tool.test
  */
 
+import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { whoListDimensionValues } from '@/mcp-server/tools/definitions/who-list-dimension-values.tool.js';
@@ -70,6 +71,29 @@ describe('whoListDimensionValues — input validation', () => {
     expect(() =>
       whoListDimensionValues.input.parse({ dimension: 'COUNTRY', parent_code: '' }),
     ).toThrow();
+  });
+
+  it('validates codes bounds, trims entries, and rejects empty or blank entries (#60)', () => {
+    expect(() =>
+      whoListDimensionValues.input.parse({ dimension: 'DATASOURCE', codes: [] }),
+    ).toThrow();
+    expect(() =>
+      whoListDimensionValues.input.parse({ dimension: 'DATASOURCE', codes: [''] }),
+    ).toThrow();
+    expect(() =>
+      whoListDimensionValues.input.parse({ dimension: 'DATASOURCE', codes: ['   '] }),
+    ).toThrow();
+    expect(() =>
+      whoListDimensionValues.input.parse({
+        dimension: 'DATASOURCE',
+        codes: Array.from({ length: 1001 }, (_, i) => `C${i}`),
+      }),
+    ).toThrow();
+    const parsed = whoListDimensionValues.input.parse({
+      dimension: 'DATASOURCE',
+      codes: ['  DATASOURCE_NLIS_311568  '],
+    });
+    expect(parsed.codes).toEqual(['DATASOURCE_NLIS_311568']);
   });
 });
 
@@ -179,7 +203,11 @@ describe('whoListDimensionValues — security', () => {
   });
 
   it('does not leak env vars in dimension_not_found error', async () => {
-    mockService.listDimensionValues.mockResolvedValue(page([]));
+    mockService.listDimensionValues.mockRejectedValue(
+      notFound('Dimension "NOTEXIST" not found in the GHO catalog.', {
+        reason: 'dimension_not_found',
+      }),
+    );
     const ctx = createMockContext({ errors: whoListDimensionValues.errors });
     const input = whoListDimensionValues.input.parse({ dimension: 'NOTEXIST' });
     let caughtError: unknown;

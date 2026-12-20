@@ -42,7 +42,7 @@ await createApp({
   prompts: [],
   skills: 'skills',
   instructions:
-    'WHO Global Health Observatory MCP server. Use who_search_indicators or who_list_indicators to obtain indicator codes, who_get_indicator_metadata for observation availability and dimension types, and who_query_indicator_data for observations. Resolve dimension value codes through who_list_dimensions → who_list_dimension_values. Metadata does not identify dimension positions; inspect returned type/value pairs before positional filtering. The public upstream API needs no key.',
+    'WHO Global Health Observatory MCP server. Use who_search_indicators or who_list_indicators to obtain indicator codes, then confirm observation availability and dimension types with who_get_indicator_metadata (up to 10 codes per call; listed catalog rows can hold no observations) before calling who_query_indicator_data. Resolve dimension value codes through who_list_dimensions → who_list_dimension_values. Metadata does not identify dimension positions; inspect returned type/value pairs before positional filtering. The public upstream API needs no key.',
   setup(core) {
     initGhoService(core.config, core.storage);
   },

@@ -1,6 +1,7 @@
 /**
- * @fileoverview Tool-contract coverage for who_search_indicators — keyword search,
- * paging, and the empty-page-versus-no-results split against a stubbed upstream.
+ * @fileoverview Tool-contract coverage for who_search_indicators — in-memory decoded
+ * catalog search, caching, paging, exact-code fallback, and the empty-page-versus-no-results
+ * split against a stubbed upstream.
  * @module tests/integration/who-search-indicators.int.test
  */
 
@@ -10,49 +11,51 @@ import { expect } from 'vitest';
 import { whoSearchIndicators } from '@/mcp-server/tools/definitions/who-search-indicators.tool.js';
 import { BASE, odata, useGhoUpstream } from './gho-upstream.js';
 
-const MATCHES = [
+const EXTRA_LIFE_MATCHES = Array.from({ length: 23 }, (_, i) => ({
+  IndicatorCode: `WHOSIS_${String(i + 3).padStart(6, '0')}`,
+  IndicatorName: `Life expectancy supplementary metric ${i + 1}`,
+}));
+
+const CATALOG = [
+  { IndicatorCode: 'COTE_HEALTH', IndicatorName: "Cote d'Ivoire health metric" },
+  {
+    IndicatorCode: 'GB_XPD_RSDV',
+    IndicatorName: 'Research and development (R&amp;D) expenditure as a proportion of GDP',
+  },
+  { IndicatorCode: 'MDG_0000000026', IndicatorName: 'Prevalence of tuberculosis' },
+  {
+    IndicatorCode: 'NCDMORT3070',
+    IndicatorName:
+      'Probability (%) of dying between age 30 and exact age 70 from any of cardiovascular disease, cancer, diabetes, or chronic respiratory disease',
+  },
+  { IndicatorCode: 'NCD_BMI_18C', IndicatorName: 'BMI < 18.5 (kg/m2) (crude estimate)' },
+  { IndicatorCode: 'NCD_BMI_MEANC', IndicatorName: 'Mean BMI (kg/m&#xb2;) (crude estimate)' },
+  { IndicatorCode: 'WHS9_95', IndicatorName: 'Total fertility rate (per woman)' },
   { IndicatorCode: 'WHOSIS_000001', IndicatorName: 'Life expectancy at birth (years)' },
   { IndicatorCode: 'WHOSIS_000002', IndicatorName: 'Healthy life expectancy (HALE) at birth' },
+  ...EXTRA_LIFE_MATCHES,
+  {
+    IndicatorCode: 'WHOSIS_000099',
+    IndicatorName: 'Adults aged &#8805; 20 years who are obese (%)',
+  },
 ];
 
-/** Total matches upstream reports, so a default-limit page still has more behind it. */
+/** Total matches for "life expectancy" in CATALOG, so a default-limit page has more behind it. */
 const TOTAL = 25;
 
 const upstream = useGhoUpstream({
   match: (request) => request.url.startsWith(`${BASE}/Indicator?`),
-  respond: (request) => {
-    const url = new URL(request.url);
-    const filter = url.searchParams.get('$filter') ?? '';
-    if (filter.includes('nomatch')) return odata([], 0);
-    const skip = Number(url.searchParams.get('$skip'));
-    if (filter === "IndicatorCode eq 'WHS9_95'")
-      return odata(
-        skip > 0
-          ? []
-          : [{ IndicatorCode: 'WHS9_95', IndicatorName: 'Total fertility rate (per woman)' }],
-        1,
-      );
-    if (filter === "IndicatorCode eq 'MDG'") return odata([], 0);
-    if (
-      filter.includes("contains(IndicatorName,'WHS9_95')") ||
-      filter.includes("contains(IndicatorName,'MDG')")
-    )
-      return odata([], 0);
-    if (filter.includes('R&D'))
-      return odata([{ IndicatorCode: 'GB_XPD_RSDV', IndicatorName: 'R&amp;D expenditure' }], 1);
-    return odata(skip >= TOTAL ? [] : MATCHES, TOTAL);
-  },
+  respond: () => odata(CATALOG, CATALOG.length),
 });
 
-/** Query params of the request the service just emitted. */
-const lastQuery = (): URLSearchParams =>
-  new URL(upstream.calls[upstream.calls.length - 1]!.request.url).searchParams;
+/** Query params of the single full-catalog fetch the service emitted. */
+const firstQuery = (): URLSearchParams => new URL(upstream.calls[0]!.request.url).searchParams;
 
 toolContractSuite(whoSearchIndicators, {
   success: [
     {
-      name: 'returns matches and emits a contains() filter over a stable catalog order',
-      input: { query: 'life expectancy' },
+      name: 'loads the full catalog once in stable order and pages decoded matches in memory',
+      input: { query: 'life expectancy', limit: 2 },
       expected: {
         indicators: [
           { indicatorCode: 'WHOSIS_000001', indicatorName: 'Life expectancy at birth (years)' },
@@ -63,13 +66,13 @@ toolContractSuite(whoSearchIndicators, {
         ],
       },
       assert: (result) => {
-        const query = lastQuery();
-        expect(query.get('$filter')).toBe(
-          "contains(IndicatorName,'life') and contains(IndicatorName,'expectancy')",
-        );
+        expect(upstream.calls).toHaveLength(1);
+        const query = firstQuery();
         expect(query.get('$orderby')).toBe('IndicatorCode');
-        expect(query.get('$top')).toBe('20');
-        expect(query.get('$skip')).toBe('0');
+        expect(query.get('$count')).toBe('true');
+        expect(query.has('$filter')).toBe(false);
+        expect(query.has('$top')).toBe(false);
+        expect(query.has('$skip')).toBe(false);
         expect(result.structuredContent).toMatchObject({
           effectiveQuery: 'life expectancy',
           totalCount: TOTAL,
@@ -80,35 +83,73 @@ toolContractSuite(whoSearchIndicators, {
       },
     },
     {
-      name: 'accepts a full page and advances by actual matches without suggesting a larger limit',
-      input: { query: 'life', limit: 1000, offset: 5 },
+      name: 'accepts a full page from the warm cache without advising a larger limit',
+      input: { query: 'life expectancy', limit: 1000, offset: 5 },
       assert: (result) => {
-        expect(lastQuery().get('$top')).toBe('1000');
-        const notice =
-          'Showing 2 of 25 matches (offset 5). Request offset 7 for the next page or refine the query for more targeted results.';
-        expect(result.structuredContent).toMatchObject({ nextOffset: 7, notice });
-        expect(JSON.stringify(result.content)).toContain(notice);
+        expect(upstream.calls).toHaveLength(1);
+        expect(result.structuredContent).toMatchObject({
+          offset: 5,
+          totalCount: TOTAL,
+          hasMore: false,
+        });
+        expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+        expect(JSON.stringify(result.content)).not.toContain('raise the limit');
       },
     },
     {
-      name: 'doubles apostrophes in the search literal',
+      name: 'matches apostrophe and decoded Unicode queries from the warm cache',
       input: { query: "cote d'ivoire" },
+      expected: {
+        indicators: [
+          { indicatorCode: 'COTE_HEALTH', indicatorName: "Cote d'Ivoire health metric" },
+        ],
+      },
       assert: () => {
-        expect(lastQuery().get('$filter')).toBe(
-          "contains(IndicatorName,'cote') and contains(IndicatorName,'d''ivoire')",
-        );
+        expect(upstream.calls).toHaveLength(1);
       },
     },
     {
-      name: 'uses exact code fallback only after a name miss',
-      input: { query: 'WHS9_95' },
+      name: 'matches decoded superscript and inequality entities and queries over 20 words',
+      input: { query: 'Mean BMI (kg/m²) (crude estimate)' },
+      expected: {
+        indicators: [
+          { indicatorCode: 'NCD_BMI_MEANC', indicatorName: 'Mean BMI (kg/m²) (crude estimate)' },
+        ],
+      },
+      assert: (result) => {
+        expect(upstream.calls).toHaveLength(1);
+        expect(JSON.stringify(result.content)).toContain('NCD_BMI_MEANC');
+      },
+    },
+    {
+      name: 'matches full 23-word indicator names without OData node limits',
+      input: {
+        query:
+          'Probability (%) of dying between age 30 and exact age 70 from any of cardiovascular disease, cancer, diabetes, or chronic respiratory disease',
+      },
+      expected: {
+        indicators: [
+          {
+            indicatorCode: 'NCDMORT3070',
+            indicatorName:
+              'Probability (%) of dying between age 30 and exact age 70 from any of cardiovascular disease, cancer, diabetes, or chronic respiratory disease',
+          },
+        ],
+      },
+      assert: () => {
+        expect(upstream.calls).toHaveLength(1);
+      },
+    },
+    {
+      name: 'uses case-insensitive exact code fallback only after a name miss',
+      input: { query: 'whs9_95' },
       expected: {
         indicators: [
           { indicatorCode: 'WHS9_95', indicatorName: 'Total fertility rate (per woman)' },
         ],
       },
       assert: (result) => {
-        expect(lastQuery().get('$filter')).toBe("IndicatorCode eq 'WHS9_95'");
+        expect(upstream.calls).toHaveLength(1);
         expect(result.structuredContent).toMatchObject({ totalCount: 1, hasMore: false });
         expect(JSON.stringify(result.content)).toContain('Total fertility rate');
       },
@@ -118,21 +159,25 @@ toolContractSuite(whoSearchIndicators, {
       input: { query: 'WHS9_95', offset: 1 },
       expected: { indicators: [] },
       assert: (result) => {
+        expect(upstream.calls).toHaveLength(1);
         expect(result.structuredContent).toMatchObject({ totalCount: 1, hasMore: false });
         expect(JSON.stringify(result.content)).toContain('last reachable offset is 0');
       },
     },
     {
-      name: 'searches both ampersand forms and returns decoded names on both surfaces',
+      name: 'matches decoded ampersand entities on both surfaces',
       input: { query: 'R&D' },
       expected: {
-        indicators: [{ indicatorCode: 'GB_XPD_RSDV', indicatorName: 'R&D expenditure' }],
+        indicators: [
+          {
+            indicatorCode: 'GB_XPD_RSDV',
+            indicatorName: 'Research and development (R&D) expenditure as a proportion of GDP',
+          },
+        ],
       },
       assert: (result) => {
-        expect(lastQuery().get('$filter')).toBe(
-          "(contains(IndicatorName,'R&D') or contains(IndicatorName,'R&amp;D'))",
-        );
-        expect(JSON.stringify(result.content)).toContain('R&D expenditure');
+        expect(upstream.calls).toHaveLength(1);
+        expect(JSON.stringify(result.content)).toContain('R&D');
       },
     },
     {
@@ -140,7 +185,7 @@ toolContractSuite(whoSearchIndicators, {
       input: { query: 'life expectancy', offset: 99 },
       expected: { indicators: [] },
       assert: (result) => {
-        expect(lastQuery().get('$skip')).toBe('99');
+        expect(upstream.calls).toHaveLength(1);
         expect((result.structuredContent as { notice?: string }).notice).toContain('99');
       },
     },
@@ -150,6 +195,17 @@ toolContractSuite(whoSearchIndicators, {
       name: 'rejects a whitespace-only query',
       input: { query: ' \t ' },
       code: JsonRpcErrorCode.InvalidParams,
+    },
+    {
+      name: 'rejects a post-decode whitespace-only query',
+      input: { query: '&#32;' },
+      code: JsonRpcErrorCode.ValidationError,
+    },
+    {
+      name: 'does not match raw numeric character entity digits',
+      input: { query: '8805' },
+      code: JsonRpcErrorCode.NotFound,
+      reason: 'no_results',
     },
     {
       name: 'does not treat partial indicator codes as prefixes',

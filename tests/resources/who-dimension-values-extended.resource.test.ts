@@ -4,6 +4,7 @@
  * @module tests/resources/who-dimension-values-extended.resource.test
  */
 
+import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -107,7 +108,7 @@ describe('whoDimensionValuesPageResource — input validation', () => {
     const prefix = limit === '1001' ? 'Requested limit 1001; applied limit 1000. ' : '';
     expect(result).toMatchObject({
       nextOffset: 3,
-      notice: `${prefix}Showing 1 of 2000 values (offset 2). Read the same URI with offset 3 for the next page.`,
+      notice: `${prefix}Showing 1 of 2000 values (offset 2). Read who://dimension/DATASOURCE/values?limit=1000&offset=3 for the next page.`,
     });
   });
 
@@ -128,7 +129,12 @@ describe('whoDimensionValuesResource — security', () => {
   });
 
   it('does not leak env vars or secrets in not-found error', async () => {
-    mockService.listDimensionValues.mockResolvedValue(page([]));
+    mockService.listDimensionValues.mockRejectedValue(
+      notFound(
+        'Dimension "NOTEXIST" not found in the GHO catalog. Use who_list_dimensions to discover valid dimension type codes.',
+        { reason: 'dimension_not_found' },
+      ),
+    );
     const ctx = createMockContext();
     const params = whoDimensionValuesResource.params!.parse({ dimensionCode: 'NOTEXIST' });
     let caughtError: unknown;
