@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.1](changelog/0.5.x/0.5.1.md) — 2026-12-20
+
+Cached decoded indicator search, exact dimension code lookups, and fixes for empty dimensions, decoded labels, continuation URIs, and availability guidance.
+
 ## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-13 · ⚠️ Breaking
 
 WHO queries match overlapping periods, rank numeric observations and accept exact country labels. Replace two-letter country codes before upgrading.
